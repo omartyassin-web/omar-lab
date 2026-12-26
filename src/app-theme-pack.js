@@ -1,0 +1,30 @@
+/* OMAR APP THEMES: extend existing picker, preserve stored keys and whiteboard */
+var AP_THEMES={"space":{"label":"رائد الفضاء","desc":"رائد ببدلته ومكوك فضائي وزحل — تصميم بعثة فضائية","bg":"#07101c","p":"#102333","t":"#1b394e","l":"#436b87","tx":"#f0f7ff","mu":"#bdd4e8","ac":"#79d5ff","ink":"#071522","shape":"<path d=\"M12 3H52L61 12V52L52 61H12L3 52V12Z\" fill=\"#1b394e\" stroke=\"#79d5ff\" stroke-width=\"2\"/><path d=\"M8 18V10H18M46 54H54V46\" stroke=\"#79d5ff\" fill=\"none\" stroke-width=\"1.7\"/>","fil":"grayscale(1) brightness(1.6)","emblem":"🚀"},"moon":{"label":"سطح القمر","desc":"تضاريس القمر ومركبة الهبوط والأرض في الأفق","bg":"#151923","p":"#292d36","t":"#343c46","l":"#697887","tx":"#f4f6f9","mu":"#c2c8d2","ac":"#dce7f1","ink":"#192329","shape":"<circle cx=\"32\" cy=\"32\" r=\"29\" fill=\"#343c46\" stroke=\"#dce7f1\" stroke-width=\"1.8\"/><circle cx=\"32\" cy=\"32\" r=\"25\" fill=\"none\" stroke=\"#697887\" stroke-width=\"1\"/>","fil":"grayscale(1) brightness(1.85)","emblem":"🌕"},"mars":{"label":"المريخ","desc":"تضاريس صخرية حمراء ومركبة استكشاف، بطاقات نحاسية","bg":"#26140f","p":"#42241a","t":"#603425","l":"#9d654e","tx":"#fff1e8","mu":"#f5c9b4","ac":"#ffb070","ink":"#30170c","shape":"<path d=\"M32 3 58 17 58 47 32 61 6 47 6 17Z\" fill=\"#603425\" stroke=\"#ffb070\" stroke-width=\"2\"/><path d=\"M11 19 32 8 53 19\" fill=\"none\" stroke=\"#9d654e\" stroke-width=\"2\"/>","fil":"grayscale(1) sepia(1) saturate(1.4) brightness(1.5)","emblem":"🔴"},"aurora":{"label":"الشفق القطبي","desc":"سماء خضراء وبنفسجية فوق الجبال، بدون مؤثرات متحركة","bg":"#071e1c","p":"#122e2b","t":"#203d40","l":"#3a776a","tx":"#eefff9","mu":"#b5e2d7","ac":"#68f4c5","ink":"#09251d","shape":"<circle cx=\"32\" cy=\"32\" r=\"29\" fill=\"#203d40\" stroke=\"#68f4c5\" stroke-width=\"1.8\"/><circle cx=\"32\" cy=\"32\" r=\"25\" fill=\"none\" stroke=\"#3a776a\" stroke-width=\"1\"/>","fil":"grayscale(1) sepia(1) hue-rotate(105deg) saturate(2) brightness(1.5)","emblem":"🌌"},"orbital-lab":{"label":"مختبر المستقبل","desc":"أجهزة ومعدّات مختبر متطور، معدن وإضاءة سماوية","bg":"#0b1723","p":"#142b3d","t":"#1c4055","l":"#447c96","tx":"#e9f8ff","mu":"#b2d7e8","ac":"#62e6ef","ink":"#07242a","shape":"<path d=\"M12 3H52L61 12V52L52 61H12L3 52V12Z\" fill=\"#1c4055\" stroke=\"#62e6ef\" stroke-width=\"2\"/><path d=\"M8 18V10H18M46 54H54V46\" stroke=\"#62e6ef\" fill=\"none\" stroke-width=\"1.7\"/>","fil":"grayscale(1) sepia(1) hue-rotate(135deg) saturate(2) brightness(1.7)","emblem":"⚗️"},"gold":{"label":"الأسود والذهبي الملكي","desc":"معدن ذهبي على أسود، أيقونات فاخرة وحدود مزدوجة","bg":"#120f0a","p":"#262017","t":"#382d1a","l":"#8d7345","tx":"#fff5dd","mu":"#dbcaa8","ac":"#f6d17e","ink":"#271b07","shape":"<rect x=\"3\" y=\"3\" width=\"58\" height=\"58\" rx=\"7\" fill=\"#382d1a\" stroke=\"#f6d17e\" stroke-width=\"2\"/><rect x=\"7\" y=\"7\" width=\"50\" height=\"50\" rx=\"4\" fill=\"none\" stroke=\"#8d7345\" stroke-width=\"1\"/>","fil":"grayscale(1) sepia(1) saturate(2) brightness(1.45)","emblem":"👑"},"ocean":{"label":"أعماق المحيط","desc":"مياه زرقاء وأشعة ضوئية تحت السطح، أيقونات فيروزية","bg":"#061b2a","p":"#0d3147","t":"#12435b","l":"#3a8aa7","tx":"#e6faff","mu":"#b6e2eb","ac":"#6bdef2","ink":"#04242d","shape":"<circle cx=\"32\" cy=\"32\" r=\"29\" fill=\"#12435b\" stroke=\"#6bdef2\" stroke-width=\"1.8\"/><circle cx=\"32\" cy=\"32\" r=\"25\" fill=\"none\" stroke=\"#3a8aa7\" stroke-width=\"1\"/>","fil":"grayscale(1) sepia(1) hue-rotate(145deg) saturate(2) brightness(1.5)","emblem":"🌊"},"academic":{"label":"الأكاديمي الفاتح","desc":"ورق عاجي ورسوم هندسية، كتابة داكنة وتباين واضح","bg":"#f7f5ed","p":"#fffdf7","t":"#e5ebe2","l":"#a3b3a4","tx":"#1b302b","mu":"#4c6257","ac":"#32664e","ink":"#ffffff","shape":"<rect x=\"3\" y=\"3\" width=\"58\" height=\"58\" rx=\"7\" fill=\"#e5ebe2\" stroke=\"#32664e\" stroke-width=\"2\"/><rect x=\"7\" y=\"7\" width=\"50\" height=\"50\" rx=\"4\" fill=\"none\" stroke=\"#a3b3a4\" stroke-width=\"1\"/>","fil":"grayscale(1) brightness(.46) contrast(1.3)","emblem":"📐"}};
+(function(){
+ var oldSet=setTheme,oldTH=TH2;
+ Object.keys(AP_THEMES).forEach(function(k){
+  var o=AP_THEMES[k];TILE[k]=1;NEWT[k]=o.fil;NEWSH[k]=o.shape;
+  var row=[k,o.label,o.desc,'var(--ap-photo-'+k+') center/cover no-repeat'];
+  var i=THL.findIndex(function(x){return x[0]===k});if(i>=0)THL[i]=row;else THL.push(row);
+ });
+ setTheme=function(t){
+  if(!THL.some(function(x){return x[0]===t}))t='default';
+  if(AP_THEMES[t])document.documentElement.setAttribute('data-ap-theme','1');else document.documentElement.removeAttribute('data-ap-theme');
+  oldSet(t);
+  // Prefixed DOM theme prevents legacy global styles/animations from leaking into the independent board.
+  if(AP_THEMES[t])document.documentElement.setAttribute('data-theme','ap-'+t);
+  var button=document.querySelector('#contact .tb');if(button)button.textContent=AP_THEMES[t]?AP_THEMES[t].emblem:'🎨';
+ };
+ TH2=function(html){
+  var o=AP_THEMES[curTheme];if(!o)return oldTH(html);
+  // Only UI chrome: never recolour scientific canvas, SVG, 3D objects or data.
+  // Existing independent light/dark simulation toggle remains intact.
+  if(!/<head(?:\s[^>]*)?>/i.test(html))return html;
+  var light=curTheme==='academic';
+  var bg=light?'#e7ebe4':o.bg,p=light?'#fbfcf8':o.p,tx=light?'#23392e':o.tx;
+  // Apply theme to the most common HTML control containers; preserve semantic
+  // button fill states and original scientific drawing/background code.
+  var skin='<style id="omar-app-skin">:root{--omar-ui-accent:'+o.ac+';--omar-ui-panel:'+p+';--omar-ui-border:'+o.l+';accent-color:var(--omar-ui-accent)}header:not(canvas):not(svg),.toolbar,.topbar,.controls,.control-panel,.panel{border-color:var(--omar-ui-border)!important;}header,.toolbar,.topbar{background-color:'+p+';color:'+tx+';}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--omar-ui-accent);outline-offset:2px}input[type=range],input[type=checkbox],input[type=radio]{accent-color:var(--omar-ui-accent)}</style>';
+  return html.replace(/<\/head>/i,function(m){return skin+m});
+ };
+})();
