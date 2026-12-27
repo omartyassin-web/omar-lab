@@ -1,0 +1,9 @@
+/* Sixth scientific exam archive: independent page, no resources loaded until opened */
+#home #list .exam-entry{grid-column:1/-1;display:flex;align-items:center;gap:15px;width:100%;padding:15px 17px;color:var(--tx);background:linear-gradient(135deg,var(--p2),var(--p));border:1px solid var(--ac);border-radius:17px;text-align:start;font:inherit;cursor:pointer;box-shadow:0 4px 16px #0002;min-height:88px}
+#home #list .exam-entry:hover,#home #list .exam-entry:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+#home #list .exam-icon{width:60px;height:60px;display:grid;place-items:center;color:var(--ac);background:var(--p);border:1px solid var(--ln);border-radius:15px;flex:none}
+#home #list .exam-icon svg{width:44px;height:44px}
+#home #list .exam-copy{flex:1;min-width:0}
+#home #list .exam-copy b{display:block;color:var(--tx);font-size:clamp(1.15rem,2vw,1.55rem)}
+#home #list .exam-copy small{display:block;color:var(--mu);font-size:.82rem}
+#home #list .exam-arrow{color:var(--ac);font-size:1.6rem;flex:none}
