@@ -215,6 +215,17 @@ public class MainActivity extends Activity {
         }
     };
     public final class UpdateBridge {
+        @JavascriptInterface public void openLocation(boolean directions) {
+            handler.post(() -> {
+                if (!insideLab()) return;
+                String url = directions ? "https://www.google.com/maps/dir/?api=1&destination=35.439599%2C44.380164" : "https://maps.app.goo.gl/aafs7yK5pcj8RrJN9?g_st=ac";
+                try {
+                    startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                } catch (android.content.ActivityNotFoundException ex) {
+                    android.widget.Toast.makeText(MainActivity.this, "تعذّر فتح خرائط Google", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         @JavascriptInterface public void checkNow() {
             handler.post(() -> { if (insideLab()) checkUpdate(true); });
         }
