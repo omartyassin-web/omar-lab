@@ -2,6 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<meta name="omar-lab-version" content="202612281344">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>المختبر الإلكتروني للأستاذ عمر طاهر القاضي</title>
 <style>
@@ -469,6 +470,17 @@ html[data-ap-theme] #lvp .it small,html[data-ap-theme] #lvp .em{color:var(--mu)}
 #hand .hd .omar-hand-step:focus-visible{outline:2px solid var(--ac)}
 #hand .hd .omar-hand-step:disabled{opacity:.42;cursor:default}
 @media(max-width:420px){#hand .hd .omar-hand-nav{gap:6px}#hand .hd .omar-hand-step{min-width:66px;padding:6px 10px}}
+
+</style>
+<style id="omar-release-style">
+/* Small status controls — no changes to lessons, drawing tools or backgrounds. */
+.omar-release-status{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 10px;padding:4px 10px;flex:none;font:600 .78rem/1.45 Cairo,sans-serif;color:var(--mu,#93a4cc);direction:rtl}
+.omar-release-number{font-variant-numeric:tabular-nums;white-space:nowrap;unicode-bidi:isolate}
+.omar-release-status button{font:inherit;font-weight:700;color:var(--ac,#4cc9f0);background:var(--p2,#182345);border:1px solid var(--ln,#3b4a76);border-radius:8px;padding:4px 9px;min-height:32px;cursor:pointer}
+.omar-release-status button:disabled{opacity:.65;cursor:wait}
+.omar-release-note:not(:empty){flex-basis:100%;text-align:center;color:var(--ac,#4cc9f0)}
+#lg .omar-release-status{margin-top:10px}
+#lg .omar-release-status button{width:auto!important;font-size:.78rem!important;padding:4px 9px!important;margin:0!important;min-height:32px!important}
 
 </style>
 </head>
@@ -952,24 +964,85 @@ inp.addEventListener('keydown',function(e){if(e.key==='Enter')submit()});
 boot();
 })();
 
-/* ===== PWA: العمل بدون إنترنت + إشعار التحديث ===== */
+
+/* ===== OMAR LAB: version-aware update UI (web + Android) ===== */
 (function(){
- var PWA_VER=202612281253;
- var bar=document.createElement('div');
- bar.style.cssText='position:fixed;top:0;left:0;right:0;z-index:2147483100;display:none;align-items:center;justify-content:center;gap:12px;padding:10px 14px;background:#4cc9f0;color:#04121c;font:700 15px Cairo,sans-serif;direction:rtl';
- bar.innerHTML='<span>🔔 تحديث جديد متاح للمختبر</span><button type="button" style="border:0;border-radius:10px;padding:7px 18px;background:#04121c;color:#4cc9f0;font:700 15px Cairo,sans-serif;cursor:pointer">تحديث</button>';
- document.body.appendChild(bar);
- bar.querySelector('button').onclick=function(){
-  bar.firstChild.textContent='جارٍ التحديث…';
-  var done=function(){location.reload()};
-  var clr=function(){return window.caches?caches.keys().then(function(k){return Promise.all(k.map(function(x){return caches.delete(x)}))}):Promise.resolve()};
-  (navigator.serviceWorker?navigator.serviceWorker.getRegistrations().then(function(r){return Promise.all(r.map(function(x){return x.unregister()}))}):Promise.resolve()).then(clr).then(done,done)};
- function check(){
-  if(!navigator.onLine)return;
-  fetch('version.json?t='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(j&&j.version>PWA_VER)bar.style.display='flex'}).catch(function(){})}
- if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){});check()})}
- document.addEventListener('visibilitychange',function(){if(!document.hidden)check()});
+ var meta=document.querySelector('meta[name="omar-lab-version"]'),V=Number(meta&&meta.content)||0;
+ var PWA_VER=V, native=location.protocol==='file:',bridge=window.OmarLabNative, states=[],buttons=[],lastInput=0,ready=0,busy=false,timer=0,lastCheck=0;
+ function el(id){return document.getElementById(id)}
+ function visible(e){return !!(e&&getComputedStyle(e).display!=='none'&&e.getClientRects().length)}
+ function safe(allowRecent){
+  if(document.hidden||document.readyState!=='complete')return false;
+  if(document.querySelector('#view.on,#hand.on,#wbx.on,#lvp.on,#tp.on,#hn.on,#annp.on'))return false;
+  var list=el('list');if(visible(list))return false;
+  var lg=el('lg');if(visible(lg)){
+   var inp=lg.querySelector('input:focus');
+   if(inp&&inp.value)return false;
+   if(Array.prototype.some.call(lg.querySelectorAll('input'),function(x){return visible(x)&&x.value.trim()}))return false;
+   var submit=el('lgb');if(submit&&(submit.disabled||!visible(submit)))return false;
+  }
+  var a=document.activeElement;if(a&&(/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)||a.isContentEditable)&&a.value)return false;
+  return allowRecent||Date.now()-lastInput>4500;
+ }
+ window.__omarSafeToUpdate=function(){return safe(false)};
+ ['pointerdown','keydown','touchstart'].forEach(function(t){document.addEventListener(t,function(){lastInput=Date.now()},{capture:true,passive:true})});
+ function status(msg,working){states.forEach(function(x){x.textContent=msg||''});buttons.forEach(function(b){b.disabled=!!working})}
+ window.__omarUpdateStatus=function(msg,working){status(msg,working)};
+ function makePanel(parent,before){
+  if(!parent)return;
+  var box=document.createElement('div');box.className='omar-release-status';
+  var num=document.createElement('span');num.className='omar-release-number';num.textContent='الإصدار '+V;
+  var button=document.createElement('button');button.type='button';button.textContent='↻ تحقق من التحديث';button.setAttribute('aria-label','تحقق من تحديث المختبر');
+  var note=document.createElement('span');note.className='omar-release-note';note.setAttribute('aria-live','polite');
+  box.appendChild(num);box.appendChild(button);box.appendChild(note);parent.insertBefore(box,before||null);states.push(note);buttons.push(button);
+  button.onclick=function(){
+   if(native){
+    if(bridge&&typeof bridge.checkNow==='function'){status('جارٍ التحقق…',true);try{bridge.checkNow()}catch(e){status('تعذّر الفحص؛ أعد فتح التطبيق.',false)}}
+    else status('للتحقق من النسخة القديمة: أغلق التطبيق وافتحه مجدداً.',false);
+   }else if(ready){tryReload(true)}else check(true);
+  };
+ }
+ var side=el('side'),contact=el('contact'),lg=el('lg');
+ makePanel(side,contact&&contact.nextSibling);makePanel(lg&&lg.querySelector('.cd'));
+ if(native)return;
+ function later(){clearTimeout(timer);timer=setTimeout(function(){tryReload(false)},6500)}
+ function tryReload(manual){
+  if(!ready)return;
+  if(!safe(!!manual)){status('تحديث جاهز؛ سيظهر عند الرجوع للرئيسية.',false);later();return}
+  var k='omar_release_reload',old=0;try{old=Number(sessionStorage.getItem(k+ready)||0)}catch(e){}
+  if(old&&Date.now()-old<90000){status('جارٍ انتظار اكتمال نشر النسخة…',false);return}
+  try{sessionStorage.setItem(k+ready,String(Date.now()))}catch(e){}
+  status('جارٍ تشغيل الإصدار الجديد…',true);
+  var dest=new URL('index.html',location.href);dest.searchParams.set('release',String(ready));location.replace(dest.href);
+ }
+ function check(manual){
+  if(busy)return;
+  if(!navigator.onLine){if(manual)status('غير متصل؛ النسخة الحالية متاحة.',false);return}
+  if(!manual&&Date.now()-lastCheck<30000)return;
+  lastCheck=Date.now();busy=true;if(manual)status('جارٍ التحقق…',true);
+  var p=new URL('version.json',location.href);p.searchParams.set('t',String(Date.now()));
+  fetch(p.href,{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw Error('version');return r.json()}).then(function(j){
+   var n=Number(j.version);if(!Number.isFinite(n)||n<=0)throw Error('manifest');
+   if(n<=PWA_VER){if(manual)status('تستخدم أحدث إصدار.',false);return}
+   if(ready===n){tryReload(manual);return}
+   var u=new URL('index.html',location.href);u.searchParams.set('release',String(n));
+   return fetch(u.href,{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw Error('html');return r.text()}).then(function(h){
+    var marker=h.match(/<meta name="omar-lab-version" content="(\d+)"/);
+    if(!marker||Number(marker[1])!==n||!/<\/html>\s*$/i.test(h))throw Error('stale');
+    ready=n;status('تحديث جاهز للتشغيل.',false);tryReload(manual);
+   });
+  }).catch(function(){if(manual)status('تعذّر التحقق الآن؛ جرّب لاحقاً.',false)}).finally(function(){busy=false;buttons.forEach(function(b){b.disabled=false})});
+ }
+ function start(){
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(function(reg){return reg.update()}).catch(function(){});
+  check(false)
+ }
+ if(document.readyState==='complete')start();else window.addEventListener('load',start);
+ document.addEventListener('visibilitychange',function(){if(!document.hidden){if(ready)tryReload(false);else check(false)}});
+ window.addEventListener('online',function(){lastCheck=0;check(false)});
+ setInterval(function(){if(!document.hidden){if(ready)tryReload(false);else check(false)}},120000);
 })();
+
 </script>
 </body>
 </html>

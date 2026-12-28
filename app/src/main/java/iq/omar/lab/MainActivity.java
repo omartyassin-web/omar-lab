@@ -1,119 +1,231 @@
 package iq.omar.lab;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
-import android.widget.Toast;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.AtomicFile;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import org.json.JSONObject;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import android.graphics.Color;
-import android.os.Bundle;
-import android.view.View;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
+import java.security.MessageDigest;
 
 public class MainActivity extends Activity {
-    // ===== غيّر هذا الرابط مرة واحدة فقط إلى رابط مجلد update في مستودعك =====
-    // مثال: https://raw.githubusercontent.com/omartyassin-web/omar-lab/main/update/
-    private static final String UPDATE_BASE = "https://raw.githubusercontent.com/omartyassin-web/omar-lab/main/update/";
+    private static final String[] SOURCES = {
+        "https://raw.githubusercontent.com/omartyassin-web/omar-lab/main/update/",
+        "https://omartyassin-web.github.io/omar-lab/app-update/"
+    };
+    private static final long MAX_BYTES = 60L * 1024 * 1024;
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
     private SharedPreferences sp;
+    private long bundled, active, lastCheck;
+    private boolean busy, applying, foreground, destroyed, localPage;
+    private String message = "";
 
-    private static long jsonVersion(String t) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"version\"\\s*:\\s*(\\d+)").matcher(t);
-        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    private File currentFile() { return new File(getFilesDir(), "index.html"); }
+    private File pendingFile() { return new File(getFilesDir(), "index.pending"); }
+    private static String readText(InputStream in) throws IOException {
+        try (InputStream src = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] b = new byte[4096]; int n;
+            while ((n = src.read(b)) != -1) {
+                out.write(b, 0, n);
+                if (out.size() > 65536) throw new IOException("manifest too large");
+            }
+            return out.toString("UTF-8");
+        }
     }
-    private static String readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
-        byte[] b = new byte[16384]; int n;
-        while ((n = in.read(b)) > 0) o.write(b, 0, n);
-        return o.toString("UTF-8");
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] b = new byte[32768]; int n;
+        while ((n = in.read(b)) != -1) out.write(b, 0, n);
     }
-    private long bundledVersion() {
-        try { return jsonVersion(readAll(getAssets().open("version.json"))); } catch (Exception e) { return 0; }
+    private static void atomicCopy(InputStream in, File dst) throws IOException {
+        AtomicFile file = new AtomicFile(dst); FileOutputStream out = null;
+        try (InputStream src = in) {
+            out = file.startWrite(); copy(src, out); file.finishWrite(out);
+        } catch (IOException | RuntimeException e) {
+            if (out != null) file.failWrite(out);
+            throw e;
+        }
     }
-    private File localFile() { return new File(getFilesDir(), "index.html"); }
-
-    /** يختار النسخة المحدّثة المحفوظة إن كانت أحدث من المدمجة، وإلا يستعمل المدمجة */
-    private String pageUrl() {
+    private static String hex(byte[] a) {
+        StringBuilder b = new StringBuilder();
+        for (byte x : a) b.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+        return b.toString();
+    }
+    private static boolean valid(File f, long ver, long bytes, String hash) {
+        if (!f.isFile() || f.length() != bytes || bytes < 100000 || bytes > MAX_BYTES || !hash.matches("[a-f0-9]{64}")) return false;
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+            byte[] head = new byte[(int)Math.min(8192, bytes)];
+            r.readFully(head);
+            if (!new String(head, StandardCharsets.UTF_8).contains("<meta name=\"omar-lab-version\" content=\"" + ver + "\"")) return false;
+            byte[] tail = new byte[(int)Math.min(1024, bytes)];
+            r.seek(bytes - tail.length); r.readFully(tail);
+            if (!new String(tail, StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT).endsWith("</html>")) return false;
+            MessageDigest md = MessageDigest.getInstance("SHA-256"); r.seek(0);
+            byte[] b = new byte[32768]; int n;
+            while ((n = r.read(b)) != -1) md.update(b, 0, n);
+            return hex(md.digest()).equals(hash);
+        } catch (Exception e) { return false; }
+    }
+    private long pendingVersion() { return sp.getLong("pendingVer", 0); }
+    private boolean pendingValid() {
+        return pendingVersion() > active && valid(pendingFile(), pendingVersion(),
+            sp.getLong("pendingBytes", 0), sp.getString("pendingHash", ""));
+    }
+    private void clearPending() {
+        pendingFile().delete();
+        sp.edit().remove("pendingVer").remove("pendingBytes").remove("pendingHash").apply();
+    }
+    private boolean applyPending() {
+        try {
+            if (!pendingValid()) return false;
+            long ver = pendingVersion();
+            atomicCopy(new FileInputStream(pendingFile()), currentFile());
+            sp.edit().putLong("ver", ver).commit();
+            active = ver; localPage = true; clearPending(); return true;
+        } catch (Exception e) { return false; }
+    }
+    private void prepare() {
+        try { bundled = new JSONObject(readText(getAssets().open("version.json"))).getLong("version"); }
+        catch (Exception e) { bundled = 0; }
         long local = sp.getLong("ver", 0);
-        File f = localFile();
-        if (f.exists() && local > bundledVersion()) return "file://" + f.getAbsolutePath();
-        if (f.exists()) f.delete();
-        return "file:///android_asset/index.html";
+        // Keep the existing file location when possible, and never clear WebView storage.
+        if (currentFile().isFile() && local >= bundled && local > 0) {
+            active = local; localPage = true;
+        } else {
+            active = bundled; localPage = false;
+            if (currentFile().exists()) {
+                try {
+                    atomicCopy(getAssets().open("index.html"), currentFile());
+                    sp.edit().putLong("ver", bundled).commit(); localPage = true;
+                } catch (Exception ignored) {}
+            }
+        }
+        if (pendingVersion() > active) {
+            if (pendingValid()) applyPending(); else clearPending();
+        } else if (pendingVersion() != 0) clearPending();
     }
-
-    private boolean busy = false;
-    private long lastCheck = 0;
-
-    /** 1) يفحص وجود نسخة أحدث ويعرض إشعاراً فقط (بدون تنزيل). */
-    private void checkUpdate() {
-        if (busy || System.currentTimeMillis() - lastCheck < 120000) return;
-        lastCheck = System.currentTimeMillis();
-        new Thread(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL(UPDATE_BASE + "version.json?t=" + System.currentTimeMillis()).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(8000);
-                if (c.getResponseCode() != 200) return;
-                final long remote = jsonVersion(readAll(c.getInputStream()));
-                long have = Math.max(bundledVersion(), localFile().exists() ? sp.getLong("ver", 0) : 0);
-                if (remote <= have) return;
-                busy = true;
-                runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("🔔 تحديث جديد متاح")
-                    .setMessage("توجد نسخة أحدث من المختبر الإلكتروني فيها محاكيات وتعديلات جديدة. اضغط «تحديث» لتنزيلها وتشغيلها الآن.")
-                    .setPositiveButton("تحديث", (x, y) -> downloadUpdate(remote))
-                    .setNegativeButton("لاحقاً", (x, y) -> busy = false)
-                    .setOnCancelListener(x -> busy = false)
-                    .show());
-            } catch (Exception e) { /* لا إنترنت: يستمر التطبيق بالنسخة الحالية بصمت */ }
-        }).start();
+    private String pageUrl() {
+        return (localPage ? "file://" + currentFile().getAbsolutePath() : "file:///android_asset/index.html") + "?v=" + active;
     }
-
-    /** 2) عند ضغط زر «تحديث»: ينزّل الملف ويتحقق منه ثم يعيد تحميل الصفحة. */
-    private void downloadUpdate(final long remote) {
-        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("جارٍ التحديث…")
-            .setMessage("يرجى الانتظار حتى اكتمال التنزيل").setCancelable(false).show();
-        new Thread(() -> {
-            String err = null;
-            try {
-                HttpURLConnection d = (HttpURLConnection) new URL(UPDATE_BASE + "index.html?t=" + remote).openConnection();
-                d.setConnectTimeout(10000); d.setReadTimeout(60000);
-                if (d.getResponseCode() != 200) throw new IOException("http " + d.getResponseCode());
-                File tmp = new File(getFilesDir(), "index.tmp");
-                long total = 0;
-                try (InputStream in = d.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
-                    byte[] b = new byte[16384]; int n;
-                    while ((n = in.read(b)) > 0) { out.write(b, 0, n); total += n; if (total > 60L * 1024 * 1024) throw new IOException("too big"); }
+    private boolean insideLab() {
+        String u = web.getUrl();
+        return u != null && (u.startsWith("file:///android_asset/index.html") ||
+            u.startsWith("file://" + currentFile().getAbsolutePath()));
+    }
+    private void status(String text) {
+        message = text;
+        if (web != null && insideLab())
+            web.evaluateJavascript("window.__omarUpdateStatus&&window.__omarUpdateStatus(" +
+                JSONObject.quote(text) + "," + (busy || applying) + ")", null);
+    }
+    private static HttpURLConnection connection(String url, int readTimeout) throws IOException {
+        HttpURLConnection c = (HttpURLConnection)new URL(url).openConnection();
+        c.setUseCaches(false); c.setConnectTimeout(8000); c.setReadTimeout(readTimeout);
+        c.setRequestProperty("Cache-Control", "no-cache"); c.setRequestProperty("Accept-Encoding", "identity");
+        return c;
+    }
+    private JSONObject manifest(String base) throws Exception {
+        HttpURLConnection c = connection(base + "version.json?t=" + System.currentTimeMillis(), 10000);
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("manifest HTTP");
+            return new JSONObject(readText(c.getInputStream()));
+        } finally { c.disconnect(); }
+    }
+    private void download(String base, JSONObject j) throws Exception {
+        long version = j.getLong("version"), bytes = j.getLong("bytes");
+        String hash = j.getString("sha256");
+        if (bytes < 100000 || bytes > MAX_BYTES || !hash.matches("[a-f0-9]{64}")) throw new IOException("manifest");
+        HttpURLConnection c = connection(base + "index.html?release=" + version + "&t=" + System.currentTimeMillis(), 60000);
+        File tmp = new File(getFilesDir(), "index.download");
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("HTML HTTP");
+            try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] b = new byte[32768]; int n; long total = 0;
+                while ((n = in.read(b)) != -1) {
+                    total += n; if (total > bytes) throw new IOException("length");
+                    out.write(b, 0, n);
                 }
-                String head = "";
-                try (FileInputStream fi = new FileInputStream(tmp)) { byte[] h = new byte[600]; int k = fi.read(h); head = new String(h, 0, Math.max(k, 0), StandardCharsets.UTF_8).toLowerCase(); }
-                boolean tailOk = false;
-                try (RandomAccessFile r = new RandomAccessFile(tmp, "r")) { long len = r.length(); byte[] t = new byte[(int) Math.min(len, 400)]; r.seek(len - t.length); r.readFully(t); tailOk = new String(t, StandardCharsets.UTF_8).toLowerCase().contains("</html>"); }
-                if (total < 100000 || !head.contains("<!doctype html") || !tailOk) { tmp.delete(); throw new IOException("bad file"); }
-                File dst = localFile();
-                if (dst.exists()) dst.delete();
-                if (!tmp.renameTo(dst)) throw new IOException("rename");
-                sp.edit().putLong("ver", remote).apply();
-            } catch (Exception e) { err = "تعذّر التحديث، تأكد من الإنترنت وحاول مرة أخرى"; }
-            final String er = err;
-            runOnUiThread(() -> {
-                wait.dismiss(); busy = false;
-                if (er == null) { web.loadUrl(pageUrl()); Toast.makeText(MainActivity.this, "✅ تم التحديث", Toast.LENGTH_LONG).show(); }
-                else { lastCheck = 0; Toast.makeText(MainActivity.this, er, Toast.LENGTH_LONG).show(); }
+            }
+            if (!valid(tmp, version, bytes, hash)) throw new IOException("integrity");
+            atomicCopy(new FileInputStream(tmp), pendingFile());
+            if (!sp.edit().putLong("pendingVer", version).putLong("pendingBytes", bytes).putString("pendingHash", hash).commit())
+                throw new IOException("preferences");
+        } finally { c.disconnect(); tmp.delete(); }
+    }
+    private void checkUpdate(boolean manual) {
+        if (destroyed || !foreground || busy || applying) return;
+        if (pendingVersion() > active) { status("التحديث جاهز؛ سيُطبّق عند الرجوع إلى الرئيسية."); tryApply(); return; }
+        if (!manual && System.currentTimeMillis() - lastCheck < 120000) return;
+        lastCheck = System.currentTimeMillis(); busy = true;
+        if (manual) status("جارٍ التحقق من التحديث…");
+        final long have = active;
+        new Thread(() -> {
+            String result = "تعذّر التحقق الآن؛ النسخة الحالية محفوظة.";
+            boolean found = false, sawNew = false;
+            for (String source : SOURCES) {
+                try {
+                    JSONObject j = manifest(source);
+                    long remote = j.getLong("version");
+                    if (remote <= 0) continue;
+                    found = true;
+                    if (remote > have) {
+                        sawNew = true; download(source, j);
+                        result = "تم تنزيل التحديث؛ سيُطبّق عند الرجوع إلى الرئيسية."; break;
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (pendingVersion() <= have && found && !sawNew) result = "تستخدم أحدث إصدار.";
+            final String response = result;
+            handler.post(() -> {
+                busy = false;
+                if (destroyed) return;
+                if (manual || pendingVersion() > active) status(response);
+                tryApply();
             });
-        }).start();
+        }, "omar-update").start();
+    }
+    private void tryApply() {
+        if (destroyed || !foreground || busy || applying || pendingVersion() <= active || !insideLab()) return;
+        applying = true;
+        web.evaluateJavascript("Boolean(window.__omarSafeToUpdate&&window.__omarSafeToUpdate())", r -> {
+            applying = false;
+            if (destroyed || !foreground || !"true".equals(r) || busy || !insideLab()) return;
+            if (applyPending()) {
+                message = "تم تشغيل التحديث الجديد.";
+                web.loadUrl(pageUrl());
+            } else { clearPending(); status("تعذّر تطبيق التحديث؛ النسخة الحالية محفوظة."); }
+        });
+    }
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (destroyed) return;
+            if (foreground) { tryApply(); checkUpdate(false); }
+            handler.postDelayed(this, 6500);
+        }
+    };
+    public final class UpdateBridge {
+        @JavascriptInterface public void checkNow() {
+            handler.post(() -> { if (insideLab()) checkUpdate(true); });
+        }
     }
 
-    @Override
-    protected void onCreate(Bundle b) {
+    @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         sp = getSharedPreferences("omarlab", MODE_PRIVATE);
+        prepare();
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#070b16"));
         WebSettings s = web.getSettings();
@@ -122,19 +234,22 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(false);
-        web.setWebViewClient(new WebViewClient());
+        web.addJavascriptInterface(new UpdateBridge(), "OmarLabNative");
+        web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView v, String url) {
+                super.onPageFinished(v, url);
+                if (insideLab() && !message.isEmpty()) status(message);
+            }
+        });
         setContentView(web);
         web.loadUrl(pageUrl());
-        checkUpdate();
+        handler.postDelayed(tick, 6500);
     }
-
-    @Override
-    public void onBackPressed() {
-        // زر الرجوع: يرجع من المحاكاة إلى قائمة الفصول، وإلا يخرج من التطبيق
+    @Override public void onBackPressed() {
         web.evaluateJavascript("(function(){var v=document.getElementById('view');if(v&&v.classList.contains('on')){document.getElementById('back').click();return 1}return 0})()",
             r -> { if (!"1".equals(r)) finish(); });
     }
-
-    @Override protected void onPause() { super.onPause(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); web.onResume(); checkUpdate(); }
+    @Override protected void onPause() { foreground = false; web.onPause(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); foreground = true; web.onResume(); checkUpdate(false); }
+    @Override protected void onDestroy() { destroyed = true; handler.removeCallbacks(tick); super.onDestroy(); }
 }

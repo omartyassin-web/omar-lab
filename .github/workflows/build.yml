@@ -1,7 +1,6 @@
 name: Build APK
 on:
   push:
-    paths-ignore: ['update/**']
   workflow_dispatch:
 jobs:
   build:
@@ -14,6 +13,26 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
+      - name: Verify release integrity
+        run: |
+          python - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path('update')
+          h=(p/'index.html').read_bytes()
+          v=json.loads((p/'version.json').read_text())
+          assert len(h)==v['bytes'] and hashlib.sha256(h).hexdigest()==v['sha256']
+          assert ('<meta name="omar-lab-version" content="%s"'%v['version']).encode() in h[:8192]
+          for name in ['index.html','version.json']:
+              assert (pathlib.Path('docs/app-update')/name).read_bytes()==(p/name).read_bytes()
+          PY
       - run: gradle assembleDebug
+      - name: Verify APK includes current release
+        run: |
+          python - <<'PY'
+          import pathlib,zipfile
+          with zipfile.ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              for name in ['index.html','version.json']:
+                  assert z.read('assets/'+name)==(pathlib.Path('update')/name).read_bytes()
+          PY
       - uses: actions/upload-artifact@v4
         with: { name: OmarLab-APK, path: app/build/outputs/apk/debug/app-debug.apk }

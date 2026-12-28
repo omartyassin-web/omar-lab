@@ -6,9 +6,17 @@ android {
         applicationId 'iq.omar.lab'
         minSdk 21
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '1.1'
     }
     buildTypes { release { minifyEnabled false } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
+
+// Use the same tested release that is available to installed applications.
+def syncOmarLabAssets = tasks.register('syncOmarLabAssets', Copy) {
+    from rootProject.file('update')
+    include 'index.html', 'version.json'
+    into project.file('src/main/assets')
+}
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn(syncOmarLabAssets) }
