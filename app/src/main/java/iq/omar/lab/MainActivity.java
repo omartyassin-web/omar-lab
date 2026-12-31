@@ -36,6 +36,9 @@ public class MainActivity extends Activity {
     private android.speech.SpeechRecognizer localRecognizer;
     private String localVoiceId, localVoiceLang;
     private boolean waitingVoicePermission;
+    private static final int EDU_ALERT_PERMISSION=7313;
+    private String[] pendingEduAlerts;
+    private String eduAlertScope="";
 
 
     private File currentFile() { return new File(getFilesDir(), "index.html"); }
@@ -297,6 +300,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if(requestCode==EDU_ALERT_PERMISSION){String[] args=pendingEduAlerts;pendingEduAlerts=null;if(args!=null&&results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED&&insideLab()&&args[0].equals(eduAlertScope))activateStudentAlerts(args[0],args[1],args[2]);return;}
         if (requestCode != LOCAL_VOICE_PERMISSION || localVoiceId == null) return;
         String id = localVoiceId; waitingVoicePermission = false;
         if (results.length == 0 || results[0] != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -304,7 +308,28 @@ public class MainActivity extends Activity {
         }
         verifyVoice(id, () -> startLocalVoice(id));
     }
+    private void activateStudentAlerts(String scope,String uid,String rt){
+        if(!insideLab()||!scope.equals(eduAlertScope))return;
+        try{StudentNotificationJob.enable(this,scope,uid,rt);android.widget.Toast.makeText(this,"تم تفعيل تنبيهات الملف الدراسي",android.widget.Toast.LENGTH_SHORT).show();}
+        catch(Exception ex){android.widget.Toast.makeText(this,"تعذّر تفعيل التنبيهات على هذا الجهاز",android.widget.Toast.LENGTH_LONG).show();}
+    }
     public final class UpdateBridge {
+        @JavascriptInterface public void openEdu(String entry,boolean voice) {
+            handler.post(()->{if(!insideLab()||!("admin".equals(entry)||"parent".equals(entry)))return;
+                android.net.Uri uri=android.net.Uri.parse("https://omartyassin-web.github.io/omar-edu/?entry="+entry+("admin".equals(entry)&&voice?"&voice=1":""));
+                try{android.content.Intent app=new android.content.Intent(android.content.Intent.ACTION_VIEW,uri);app.setClassName("iq.omar.edu","iq.omar.edu.MainActivity");startActivity(app);}
+                catch(Exception absent){try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,uri));}catch(Exception ignored){}}
+            });
+        }
+        @JavascriptInterface public void syncStudentAlerts(String scope) {handler.post(()->{if(insideLab()&&scope!=null&&scope.matches("[a-f0-9]{64}")){eduAlertScope=scope;if(android.os.Build.VERSION.SDK_INT>=23)StudentNotificationJob.sync(MainActivity.this,scope);}});}
+        @JavascriptInterface public void disableStudentAlerts(){handler.post(()->{if(insideLab()){pendingEduAlerts=null;eduAlertScope="";if(android.os.Build.VERSION.SDK_INT>=23)StudentNotificationJob.disable(MainActivity.this);}});}
+        @JavascriptInterface public void enableStudentAlerts(String scope,String uid,String rt){
+            handler.post(()->{if(!insideLab()||scope==null||!scope.matches("[a-f0-9]{64}")||(!eduAlertScope.isEmpty()&&!scope.equals(eduAlertScope))||uid==null||rt==null)return;eduAlertScope=scope;
+                if(android.os.Build.VERSION.SDK_INT<23){android.widget.Toast.makeText(MainActivity.this,"التنبيهات تحتاج Android 6 أو أحدث",android.widget.Toast.LENGTH_LONG).show();return;}
+                if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){pendingEduAlerts=new String[]{scope,uid,rt};requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},EDU_ALERT_PERMISSION);return;}
+                activateStudentAlerts(scope,uid,rt);
+            });
+        }
         @JavascriptInterface public void startManagementVoice(String id, String language) {
             handler.post(() -> requestLocalVoice(id, language));
         }

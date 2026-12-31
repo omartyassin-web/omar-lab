@@ -1,4 +1,4 @@
-const C='omar-lab-202612312111';
+const C='omar-lab-202612312248';
 const BASE=new URL('./',self.location.href);
 const SHELL=new URL('index.html',BASE).href;
 const FILES=['manifest.webmanifest','icon-192.png','icon-512.png','apple-touch-icon.png'];
@@ -10,7 +10,7 @@ self.addEventListener('install',e=>{e.waitUntil((async()=>{
  // Keep a complete offline shell; installation fails safely if the new shell is unavailable.
  const r=await fetch(SHELL,{cache:'reload'});if(!htmlResponse(r))throw Error('shell');
  const t=await r.clone().text();
- if(!t.includes('<meta name="omar-lab-version" content="202612312111"'))throw Error('stale shell');
+ if(!t.includes('<meta name="omar-lab-version" content="202612312248"'))throw Error('stale shell');
  await c.put(SHELL,r.clone());await c.put(BASE.href,r);
  await Promise.allSettled(FILES.map(async f=>{const u=new URL(f,BASE).href;const x=await fetch(u,{cache:'reload'});if(x.ok)await c.put(u,x)}));
  await self.skipWaiting()
