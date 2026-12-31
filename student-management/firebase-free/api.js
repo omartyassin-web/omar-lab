@@ -68,7 +68,7 @@ global.omarCloudApi=async function(route,b){
  if(p==='login'){if(typeof b.login!=='string')err('اسم غير صالح');const login=b.login.includes('@')?b.login.trim():parentEmail(b.login);auth={...await signIn(login,b.password),email:login};snapshot=revision=access=null;return identity()}
  if(p==='logout'){auth=null;access=null;role='';snapshot=revision=null;labAttempt=true;return {ok:true}}
  if(p==='me'){if(!auth)await labLogin();return identity()}
- if(p==='apply'){if(!auth)auth=await anonymous();const n=String(b.name||'').trim(),c=String(b.contact||'').trim();if(!n||n.length>200||!c||c.length>160)err('بيانات غير صالحة');await commit([write(APPLICATION,auth.uid,{name:n,contact:c,status:'pending',created:now()},{exists:false})]);return {ok:true}}
+ if(p==='apply'){if(cfg.pilot)err('التسجيل العام مغلق أثناء الاختبار');if(!auth)auth=await anonymous();const n=String(b.name||'').trim(),c=String(b.contact||'').trim();if(!n||n.length>200||!c||c.length>160)err('بيانات غير صالحة');await commit([write(APPLICATION,auth.uid,{name:n,contact:c,status:'pending',created:now()},{exists:false})]);return {ok:true}}
  if(!auth)err('سجل الدخول');
  if(role!=='admin'){access=await get(ACCESS,auth.uid);if(!access?.active)err('انتهت صلاحية الحساب');if(p==='student'&&b===undefined)return getProfile(q.id);err('غير مصرح')}
  if(p==='accounts'&&b===undefined)return managedAccounts();

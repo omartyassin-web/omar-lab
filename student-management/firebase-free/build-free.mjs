@@ -17,14 +17,16 @@ export function patchWeb(source){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [index,out]=process.argv.slice(2),projectId=process.env.MANAGEMENT_FIREBASE_PROJECT,apiKey=process.env.MANAGEMENT_FIREBASE_WEB_KEY;
- if(!index||!out||existsSync(out)||!projectId||!apiKey)throw Error('Provide ORIGINAL_INDEX NEW_STAGING_DIRECTORY and public Firebase config; directory must not exist');
+ if(!index||!out||existsSync(out)||!projectId||!apiKey)throw Error('Provide ORIGINAL_INDEX (or --portal-only) NEW_STAGING_DIRECTORY and public Firebase config; directory must not exist');
+ const pilot=index==='--portal-only';
  mkdirSync(path.join(out,'management'),{recursive:true});const dir=path.join(out,'management');
- writeFileSync(path.join(out,'index.html'),patchWeb(readFileSync(index,'utf8')),{flag:'wx'});
+ if(!pilot)writeFileSync(path.join(out,'index.html'),patchWeb(readFileSync(index,'utf8')),{flag:'wx'});
  for(const f of ['styles.css','app.js'])copyFileSync(path.join(here,'../public',f),path.join(dir,f));
  for(const f of ['core.js','api.js','xlsx-browser.js'])copyFileSync(path.join(here,f),path.join(dir,f));
- writeFileSync(path.join(dir,'config.js'),'globalThis.OMAR_MANAGEMENT_FIREBASE='+JSON.stringify({enabled:true,projectId,apiKey})+';\n',{flag:'wx'});
+ writeFileSync(path.join(dir,'config.js'),'globalThis.OMAR_MANAGEMENT_FIREBASE='+JSON.stringify({enabled:true,projectId,apiKey,pilot})+';\n',{flag:'wx'});
  let html=readFileSync(path.join(here,'../public/index.html'),'utf8').replace('href="/styles.css"','href="./styles.css"').replace('<script defer src="/app.js"></script>','<script defer src="./config.js"></script><script defer src="./core.js"></script><script defer src="./api.js"></script><script defer src="./xlsx-browser.js"></script><script defer src="./app.js"></script>').replace('نسخة تطوير محلية','نسخة تجريبية سحابية');
  // GitHub Pages supports a CSP meta (frame-ancestors must instead be a response header).
+ if(pilot)html=html.replace('نسخة تجريبية سحابية','اختبار مغلق • بيانات تجريبية فقط');
  html=html.replace('<meta charset="utf-8">','<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; style-src \'self\'; connect-src https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; img-src \'self\' data:; object-src \'none\'; base-uri \'none\'; form-action \'self\'">');
  writeFileSync(path.join(dir,'index.html'),html,{flag:'wx'});
 }
