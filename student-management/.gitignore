@@ -1,0 +1,6 @@
+.local/
+*.sqlite
+*.sqlite-*
+*.backup
+.env
+node_modules/
