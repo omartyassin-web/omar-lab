@@ -30,3 +30,13 @@ test('merge preserves every original byte and refuses duplicate or ambiguous wil
  assert.match(rules,/codeDoc\(c\)\.locked == false/);
  assert.match(rules,/codeDoc\(c\)\.exp > request.time/);
 });
+
+test('insertion preserves all fragment bytes, including regex end anchor',()=>{
+ const fragment=readFileSync(new URL('../firebase-free/firestore.matches.rules',import.meta.url),'utf8');
+ const marker='    match /{document=**} {\n      allow read, write: if false;\n    }';
+ const insert='    // ===== إدارة المركز التدريسي (مرحلة أولى) =====\n'+fragment.trimEnd().split('\n').map(s=>'    '+s).join('\n')+'\n\n';
+ const idx=old.indexOf(marker);
+ const merged=mergeRules(old);
+ assert.equal(merged,old.slice(0,idx)+insert+old.slice(idx));
+ assert.ok(merged.includes("c.matches('^[A-Z0-9]{8,24}$')"));
+});
