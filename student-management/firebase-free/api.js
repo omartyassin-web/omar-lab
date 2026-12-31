@@ -40,7 +40,21 @@ async function identity(){
  role=access.role;const profiles=await Promise.all(access.studentIds.map(id=>get(STUDENT,id)));
  return {role,login:access.login||'',students:profiles.filter(Boolean).map(x=>{const p=JSON.parse(x.payload);return {id:p.student.id,name:p.student.name}})}
 }
-async function labLogin(){if(labAttempt)return;labAttempt=true;let a,s;try{a=JSON.parse(localStorage.getItem('omar_auth')||'null');s=JSON.parse(localStorage.getItem('omar_sess')||'null')}catch{}if(!a?.uid||!a.tok||!s?.code||s.trial||a.uid!==s.uid||s.groups?.includes('wb'))return;auth={uid:a.uid,tok:a.tok,rt:a.rt,exp:a.exp};
+async function embeddedSession(){
+ if(!cfg.entry||cfg.entry!=='student'||window.parent===window)return null;
+ return new Promise(resolve=>{
+  const channel=new MessageChannel();let settled=false;
+  const done=value=>{if(settled)return;settled=true;clearTimeout(timer);channel.port1.close();resolve(value)};
+  const timer=setTimeout(()=>done(null),20000);
+  channel.port1.onmessage=e=>done(e.data?.ok?e.data:null);
+  try{window.parent.postMessage({type:'omar-management-session',nonce:cfg.nonce},'*',[channel.port2])}catch(_){done(null)}
+ });
+}
+async function labLogin(){if(labAttempt)return;labAttempt=true;let a,s;
+ if(cfg.entry==='parent'||cfg.entry==='admin')return;
+ if(cfg.entry==='student'){const result=await embeddedSession();if(!result)err('تعذّر التحقق من كود المختبر؛ تأكد من الإنترنت وأعد المحاولة');a=result.auth;s=result.session;}
+ else{try{a=JSON.parse(localStorage.getItem('omar_auth')||'null');s=JSON.parse(localStorage.getItem('omar_sess')||'null')}catch{}}
+if(!a?.uid||!a.tok||!s?.code||s.trial||a.uid!==s.uid||s.groups?.includes('wb'))return;auth={uid:a.uid,tok:a.tok,rt:a.rt,exp:a.exp};
  try{await identity()}catch{
   const existing=await get(REQUEST,auth.uid,true);
   if(existing?.status==='approved')err('الربط موجود، لكن الكود موقوف أو منتهي أو الحساب معطل؛ راجع الإدارة.');
@@ -65,7 +79,16 @@ async function requestChange(p,b){const r=await get(REQUEST,b.id);if(!r)err('ا�
  writes.push(write(REQUEST,b.id,{code:r.code,status,created:r.created},{updateTime:r.updated}));await commit(writes);return {ok:true}}
 global.omarCloudApi=async function(route,b){
  const u=new URL(route,'https://local.invalid/'),p=u.pathname.slice(1),q=Object.fromEntries(u.searchParams);
- if(p==='login'){if(typeof b.login!=='string')err('اسم غير صالح');const login=b.login.includes('@')?b.login.trim():parentEmail(b.login);auth={...await signIn(login,b.password),email:login};snapshot=revision=access=null;return identity()}
+ if(p==='login'){
+  if(typeof b.login!=='string'||cfg.entry==='student')err('هذا المدخل مخصص لصاحب الحساب');
+  const isEmail=b.login.includes('@');
+  if(cfg.entry==='admin'&&!isEmail)err('أدخل البريد الإداري');
+  if(cfg.entry==='parent'&&isEmail)err('أدخل كود ولي الأمر');
+  const login=isEmail?b.login.trim():parentEmail(b.login);auth={...await signIn(login,b.password),email:login};snapshot=revision=access=null;
+  try{const who=await identity();if(cfg.entry&&who.role!==cfg.entry)err('الحساب لا يملك صلاحية هذا المدخل');return who}catch(e){auth=null;access=null;role='';snapshot=revision=null;throw e}
+ }
+ if(p==='retry-student'&&cfg.entry==='student'){auth=null;access=null;role='';labAttempt=false;await labLogin();return identity()}
+
  if(p==='logout'){auth=null;access=null;role='';snapshot=revision=null;labAttempt=true;return {ok:true}}
  if(p==='me'){if(!auth)await labLogin();return identity()}
  if(p==='apply'){if(cfg.pilot)err('التسجيل العام مغلق أثناء الاختبار');if(!auth)auth=await anonymous();const n=String(b.name||'').trim(),c=String(b.contact||'').trim();if(!n||n.length>200||!c||c.length>160)err('بيانات غير صالحة');await commit([write(APPLICATION,auth.uid,{name:n,contact:c,status:'pending',created:now()},{exists:false})]);return {ok:true}}
