@@ -16,3 +16,8 @@ CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY,student_id TEXT REF
 CREATE TABLE IF NOT EXISTS reports(id TEXT PRIMARY KEY,student_id TEXT REFERENCES students(id),week_start TEXT NOT NULL,week_end TEXT NOT NULL,snapshot TEXT NOT NULL,comment TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'draft',UNIQUE(student_id,week_start,week_end));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,actor TEXT NOT NULL,action TEXT NOT NULL,subject TEXT NOT NULL,created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lab_requests(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES students(id),firebase_uid TEXT NOT NULL,created TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','revoked')),UNIQUE(student_id,firebase_uid));
+CREATE TABLE IF NOT EXISTS lab_links(firebase_uid TEXT PRIMARY KEY,student_id TEXT NOT NULL UNIQUE REFERENCES students(id),account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lab_tickets(hash TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES accounts(id),firebase_uid TEXT NOT NULL REFERENCES lab_links(firebase_uid) ON DELETE CASCADE,expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger_reversals(ledger_id TEXT PRIMARY KEY REFERENCES ledger(id),reason TEXT NOT NULL,created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS grade_revisions(id TEXT PRIMARY KEY,exam_id TEXT NOT NULL REFERENCES exams(id),student_id TEXT NOT NULL REFERENCES students(id),old_score REAL NOT NULL,new_score REAL NOT NULL,reason TEXT NOT NULL,created TEXT NOT NULL);

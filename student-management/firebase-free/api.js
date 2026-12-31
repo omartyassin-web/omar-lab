@@ -1,0 +1,74 @@
+/* Firebase Spark path: deploy only after strict Firestore rules are reviewed and installed. */
+(function(global){
+'use strict';
+const cfg=global.OMAR_MANAGEMENT_FIREBASE;
+if(!cfg?.enabled)return;
+if(!/^[a-z][a-z0-9-]{4,29}$/.test(cfg.projectId)||typeof cfg.apiKey!=='string')throw Error('Invalid Firebase configuration');
+const core=global.OmarManagementCore, root='projects/'+cfg.projectId+'/databases/(default)/documents',base='https://firestore.googleapis.com/v1/'+root,authBase='https://identitytoolkit.googleapis.com/v1/accounts:',key='?key='+encodeURIComponent(cfg.apiKey);
+let auth=null,role='',snapshot=null,revision=null,access=null,labAttempt=false;
+const err=m=>{throw Error(m)},enc=encodeURIComponent,now=()=>new Date().toISOString(),normalize=v=>String(v??'').trim().toUpperCase().replaceAll('-',''),parentEmail=v=>'parent.'+normalize(v).toLowerCase()+'@omar-lab.invalid';
+function val(v){if(typeof v==='string')return {stringValue:v};if(typeof v==='boolean')return {booleanValue:v};if(typeof v==='number')return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};if(v==null)return {nullValue:null};if(Array.isArray(v))return {arrayValue:{values:v.map(val)}};return {mapValue:{fields:fields(v)}}}
+function fields(o){return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,val(v)]))}
+function unval(v){if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('arrayValue'in v)return (v.arrayValue.values||[]).map(unval);if('mapValue'in v)return unfields(v.mapValue.fields||{});if('timestampValue'in v)return v.timestampValue;return null}
+function unfields(x){return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,unval(v)]))}
+function fromDoc(d){return d?{id:d.name.split('/').pop(),updated:d.updateTime,...unfields(d.fields||{})}:null}
+async function jsonFetch(url,opts){const r=await fetch(url,opts);let b;try{b=await r.json()}catch{b={}}if(!r.ok){const e=Error(r.status===403?'لا توجد صلاحية للوصول':r.status===429?'تم بلوغ حد الخدمة المجانية؛ حاول لاحقاً':r.status===401?'انتهت جلسة الدخول':'تعذّر إتمام الطلب السحابي');e.status=r.status;e.firebaseStatus=b.error?.status||b.error?.message;throw e}return b}
+async function signIn(email,password){const r=await jsonFetch(authBase+'signInWithPassword'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true})});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
+async function anonymous(){const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
+async function fresh(){if(!auth)err('سجل الدخول');if(auth.exp>Date.now()+60000)return auth.tok;if(!auth.rt)err('انتهت الجلسة');const r=await jsonFetch('https://securetoken.googleapis.com/v1/token'+key,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+enc(auth.rt)});if(r.user_id!==auth.uid)err('الجلسة غير مطابقة');auth={...auth,tok:r.id_token,rt:r.refresh_token,exp:Date.now()+Number(r.expires_in)*1000};return auth.tok}
+async function rest(url,method='GET',body){return jsonFetch(url,{method,headers:{Authorization:'Bearer '+await fresh(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})})}
+async function get(col,id,hide403=false){try{return fromDoc(await rest(base+'/'+col+'/'+enc(id)))}catch(e){if(e.status===404||(hide403&&e.status===403))return null;throw e}}
+async function list(col){let pageToken='',out=[];do{const r=await rest(base+'/'+col+'?pageSize=300'+(pageToken?'&pageToken='+enc(pageToken):''));out.push(...(r.documents||[]).map(fromDoc));pageToken=r.nextPageToken||'';if(out.length>5000)err('البيانات كبيرة؛ يلزم توسيع طبقة الأرشفة')}while(pageToken);return out}
+const write=(col,id,data,pre)=>({update:{name:root+'/'+col+'/'+id,fields:fields(data)},...(pre?{currentDocument:pre}:{})});
+const remove=(col,id)=>({delete:root+'/'+col+'/'+id});
+async function commit(writes){if(writes.length>450)err('قسّم العملية إلى دفعات أصغر');const body={writes};if(new TextEncoder().encode(JSON.stringify(body)).length>8000000)err('العملية كبيرة جداً');return rest(base+':commit','POST',body)}
+const PRIVATE='managementPrivateV1',ACCESS='managementAccessV1',STUDENT='managementStudentV1',REQUEST='managementRequestsV1',APPLICATION='managementApplicationsV1';
+async function loadState(){const rev=await get(PRIVATE,'revision');if(snapshot&&revision?.updated===rev?.updated)return snapshot;for(let tries=0;tries<3;tries++){const before=await get(PRIVATE,'revision'),docs=await list(PRIVATE),after=await get(PRIVATE,'revision');if(before?.updated!==after?.updated)continue;const payloads=Object.fromEntries(docs.filter(d=>d.id!=='revision'&&typeof d.payload==='string').map(d=>[d.id,d.payload]));snapshot=core.unshard(payloads);revision=after;return snapshot}err('تغيرت البيانات أثناء التحميل؛ حاول مجدداً')}
+function payload(value){const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>600000)err('هذا السجل بلغ حد حجم النسخة؛ أرشف البيانات قبل المتابعة');return {payload:text}}
+async function saveState(old,result){const before=core.shards(old),next=core.shards(result.state),writes=[];for(const [id,s] of Object.entries(next)){if(before[id]===s)continue;if(new TextEncoder().encode(s).length>600000)err('بلغ أحد أقسام الأرشيف الحد التجريبي');writes.push(write(PRIVATE,id,{payload:s}))}for(const id of Object.keys(before))if(!(id in next))writes.push(remove(PRIVATE,id));for(const sid of new Set(result.affected))writes.push(write(STUDENT,sid,payload(core.profile(result.state,sid))));writes.push(write(PRIVATE,'revision',{nonce:crypto.randomUUID()},revision?{updateTime:revision.updated}:{exists:false}));try{await commit(writes)}catch(e){snapshot=revision=null;throw e}snapshot=revision=null;return {ok:true,id:result.id}}
+async function identity(){
+ if(!auth)err('سجل الدخول');
+ const owner=await get('managementControlV1','owner',true);
+ if(owner?.uid===auth.uid){role='admin';return {role,login:auth.email||'الإدارة',students:[]}}
+ access=await get(ACCESS,auth.uid,true);
+ if(!access?.active||!['student','parent'].includes(access.role)){role='';err('الحساب غير مرتبط؛ راجع الإدارة')}
+ role=access.role;const profiles=await Promise.all(access.studentIds.map(id=>get(STUDENT,id)));
+ return {role,login:access.login||'',students:profiles.filter(Boolean).map(x=>{const p=JSON.parse(x.payload);return {id:p.student.id,name:p.student.name}})}
+}
+async function labLogin(){if(labAttempt)return;labAttempt=true;let a,s;try{a=JSON.parse(localStorage.getItem('omar_auth')||'null');s=JSON.parse(localStorage.getItem('omar_sess')||'null')}catch{}if(!a?.uid||!a.tok||!s?.code||s.trial||a.uid!==s.uid)return;auth={uid:a.uid,tok:a.tok,rt:a.rt,exp:a.exp};
+ try{await identity()}catch{
+  try{const existing=await get(REQUEST,auth.uid,true);if(!existing)await commit([write(REQUEST,auth.uid,{code:normalize(s.code),status:'pending',created:now()},{exists:false})]);throw Error('طلب ربط كود المختبر قيد مراجعة الإدارة. بعد الموافقة أعد فتح الملف.')}catch(e){if(e.message.includes('طلب ربط'))throw e;throw Error('تعذر ربط كود المختبر؛ راجع الإدارة.')}
+ }}
+async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
+async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>d.studentIds.map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
+async function accountCreate(b){const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);if(!s)err('الطالب غير موجود');if(b.role!=='parent')err('حساب الطالب يربط من كود المختبر بعد موافقة الإدارة');const login=normalize(b.login);if(!/^[A-Z0-9]{6,24}$/.test(login)||typeof b.password!=='string'||b.password.length<12)err('كود ولي الأمر أو كلمة المرور غير صالح');const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:parentEmail(login),password:b.password,returnSecureToken:true})});await commit([write(ACCESS,r.localId,{role:'parent',login,studentIds:[s.id],active:true},{exists:false})]);return {ok:true}}
+async function accountChange(p,b){const a=await get(ACCESS,b.id);if(!a)err('الحساب غير موجود');let studentIds=a.studentIds,active=a.active;
+ if(p==='accounts/link'||p==='accounts/unlink'){if(a.role!=='parent')err('خاص بحساب ولي الأمر');const d=await loadState();if(!d.students.some(s=>s.id===b.student_id))err('طالب غير موجود');studentIds=p.endsWith('/link')?[...new Set([...studentIds,b.student_id])]:studentIds.filter(x=>x!==b.student_id)}
+ else if(p==='accounts/disable'||p==='accounts/enable'){if(a.role==='student'&&p.endsWith('/enable')){const binding=await get(PRIVATE,'binding_'+a.studentIds[0]);if(binding?.device!==a.id)err('أعد ربط جهاز الطالب أولاً')}active=p.endsWith('/enable')}
+ else err('تغيير كلمة المرور من Firebase Console في المسار المجاني');
+ await commit([write(ACCESS,b.id,{role:a.role,login:a.login,studentIds,active},{updateTime:a.updated})]);return {ok:true}}
+async function requestList(){const d=await loadState();return (await list(REQUEST)).map(r=>{const s=d.students.find(x=>x.code===r.code);return {id:r.id,firebase_uid:r.id,student_id:s?.id,name:s?.name||'طالب غير مسجل',code:r.code,status:r.status,created:r.created}})}
+async function requestChange(p,b){const r=await get(REQUEST,b.id);if(!r)err('الطلب غير موجود');const d=await loadState(),s=d.students.find(x=>x.code===r.code&&!x.archived);let status='',writes=[];
+ if(p==='lab/approve'){if(r.status!=='pending'||!s)err('أضف الطالب بالكود نفسه قبل الموافقة');const a=await get(ACCESS,b.id);if(a?.active)err('الجهاز مرتبط مسبقاً');if((await list(ACCESS)).some(x=>x.active&&x.role==='student'&&x.studentIds.includes(s.id)))err('الطالب مرتبط بجهاز آخر؛ ألغ الربط السابق');status='approved';writes.push(write(PRIVATE,'binding_'+s.id,{device:b.id},{exists:false}));writes.push(write(ACCESS,b.id,{role:'student',login:s.code,studentIds:[s.id],active:true},a?{updateTime:a.updated}:{exists:false}))}
+ else if(p==='lab/reject'&&r.status==='pending')status='rejected';
+ else if(p==='lab/revoke'&&r.status==='approved'){status='revoked';const a=await get(ACCESS,b.id);if(a){writes.push(write(ACCESS,b.id,{role:a.role,login:a.login,studentIds:a.studentIds,active:false},{updateTime:a.updated}));for(const sid of a.studentIds){const binding=await get(PRIVATE,'binding_'+sid);if(binding?.device===b.id)writes.push({delete:root+'/'+PRIVATE+'/binding_'+sid,currentDocument:{updateTime:binding.updated}})}}}
+ else if(p==='lab/reopen'&&['rejected','revoked'].includes(r.status))status='pending';else err('حالة الطلب غير مناسبة');
+ writes.push(write(REQUEST,b.id,{code:r.code,status,created:r.created},{updateTime:r.updated}));await commit(writes);return {ok:true}}
+global.omarCloudApi=async function(route,b){
+ const u=new URL(route,'https://local.invalid/'),p=u.pathname.slice(1),q=Object.fromEntries(u.searchParams);
+ if(p==='login'){if(typeof b.login!=='string')err('اسم غير صالح');const login=b.login.includes('@')?b.login.trim():parentEmail(b.login);auth={...await signIn(login,b.password),email:login};snapshot=revision=access=null;return identity()}
+ if(p==='logout'){auth=null;access=null;role='';snapshot=revision=null;labAttempt=true;return {ok:true}}
+ if(p==='me'){if(!auth)await labLogin();return identity()}
+ if(p==='apply'){if(!auth)auth=await anonymous();const n=String(b.name||'').trim(),c=String(b.contact||'').trim();if(!n||n.length>200||!c||c.length>160)err('بيانات غير صالحة');await commit([write(APPLICATION,auth.uid,{name:n,contact:c,status:'pending',created:now()},{exists:false})]);return {ok:true}}
+ if(!auth)err('سجل الدخول');
+ if(role!=='admin'){access=await get(ACCESS,auth.uid);if(!access?.active)err('انتهت صلاحية الحساب');if(p==='student'&&b===undefined)return getProfile(q.id);err('غير مصرح')}
+ if(p==='accounts'&&b===undefined)return managedAccounts();
+ if(p==='accounts')return accountCreate(b);
+ if(p.startsWith('accounts/'))return accountChange(p,b);
+ if(p==='lab/requests')return requestList();
+ if(p.startsWith('lab/'))return requestChange(p,b);
+ if(p==='applications'&&b===undefined)return list(APPLICATION);
+ if(p==='applications/status'&&b){const a=await get(APPLICATION,b.id);if(!a||a.status!=='pending'||!['approved','rejected'].includes(b.status))err('الطلب غير متاح');await commit([write(APPLICATION,b.id,{name:a.name,contact:a.contact,created:a.created,status:b.status},{updateTime:a.updated})]);return {ok:true}}
+ const state=await loadState();if(b===undefined)return core.read(state,p,q);return saveState(state,core.mutate(state,p,b));
+};
+})(globalThis);

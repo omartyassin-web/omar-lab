@@ -1,0 +1,60 @@
+// Integration fragment ONLY: insert inside the existing /databases/{database}/documents match.
+// Existing rules must be audited for recursive/wildcard allow clauses first. Deny is not an override.
+// Bootstrap managementControlV1/owner manually in Firebase Console: {uid: "ADMIN_AUTH_UID"}.
+function managementOwner() {
+  return request.auth != null
+    && request.auth.token.firebase.sign_in_provider == 'password'
+    && exists(/databases/$(database)/documents/managementControlV1/owner)
+    && get(/databases/$(database)/documents/managementControlV1/owner).data.uid == request.auth.uid;
+}
+function managementAccess(studentId) {
+  return request.auth != null
+    && exists(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid))
+    && get(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid)).data.active == true
+    && get(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid)).data.studentIds.hasAny([studentId]);
+}
+function validManagementCode(code) {
+  return code is string && code.matches('^[A-Z0-9]{8,24}$')
+    && exists(/databases/$(database)/documents/codes/$(code))
+    && get(/databases/$(database)/documents/codes/$(code)).data.devices.hasAny([request.auth.uid])
+    && get(/databases/$(database)/documents/codes/$(code)).data.get('locked', false) != true
+    && get(/databases/$(database)/documents/codes/$(code)).data.get('disabled', false) != true
+    && (!('exp' in get(/databases/$(database)/documents/codes/$(code)).data)
+      || get(/databases/$(database)/documents/codes/$(code)).data.exp > request.time);
+}
+match /managementControlV1/{doc} {
+  allow get: if doc == 'owner' && managementOwner();
+  allow list, create, update, delete: if false;
+}
+match /managementPrivateV1/{doc} {
+  allow get, list, create, update, delete: if managementOwner();
+}
+match /managementAccessV1/{device} {
+  allow get: if managementOwner() || (request.auth != null && request.auth.uid == device);
+  allow list, create, update, delete: if managementOwner();
+}
+match /managementStudentV1/{student} {
+  allow get: if managementOwner() || managementAccess(student);
+  allow list, create, update, delete: if managementOwner();
+}
+match /managementRequestsV1/{device} {
+  allow get: if managementOwner() || (request.auth != null && request.auth.uid == device);
+  allow list, update, delete: if managementOwner();
+  allow create: if request.auth != null && request.auth.uid == device
+    && request.auth.token.firebase.sign_in_provider == 'anonymous'
+    && request.resource.data.keys().hasOnly(['code','status','created'])
+    && request.resource.data.status == 'pending'
+    && request.resource.data.created is string
+    && request.resource.data.created.size() <= 40
+    && validManagementCode(request.resource.data.code);
+}
+match /managementApplicationsV1/{device} {
+  allow get: if managementOwner() || (request.auth != null && request.auth.uid == device);
+  allow list, update, delete: if managementOwner();
+  allow create: if request.auth != null && request.auth.uid == device
+    && request.resource.data.keys().hasOnly(['name','contact','status','created'])
+    && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 200
+    && request.resource.data.contact is string && request.resource.data.contact.size() > 0 && request.resource.data.contact.size() <= 160
+    && request.resource.data.status == 'pending'
+    && request.resource.data.created is string && request.resource.data.created.size() <= 40;
+}
