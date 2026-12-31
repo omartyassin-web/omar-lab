@@ -257,7 +257,7 @@ public class MainActivity extends Activity {
         handler.postDelayed(tick, 6500);
     }
     @Override public void onBackPressed() {
-        web.evaluateJavascript("(function(){var v=document.getElementById('view');if(v&&v.classList.contains('on')){document.getElementById('back').click();return 1}return 0})()",
+        web.evaluateJavascript("(function(){if(window.__omarCloseManagement&&window.__omarCloseManagement())return 1;var v=document.getElementById('view');if(v&&v.classList.contains('on')){document.getElementById('back').click();return 1}return 0})()",
             r -> { if (!"1".equals(r)) finish(); });
     }
     @Override protected void onPause() { foreground = false; web.onPause(); super.onPause(); }

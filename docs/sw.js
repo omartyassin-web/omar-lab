@@ -1,4 +1,4 @@
-const C='omar-lab-202612300002';
+const C='omar-lab-202612310001';
 const BASE=new URL('./',self.location.href);
 const SHELL=new URL('index.html',BASE).href;
 const FILES=['manifest.webmanifest','icon-192.png','icon-512.png','apple-touch-icon.png'];
@@ -10,7 +10,7 @@ self.addEventListener('install',e=>{e.waitUntil((async()=>{
  // Keep a complete offline shell; installation fails safely if the new shell is unavailable.
  const r=await fetch(SHELL,{cache:'reload'});if(!htmlResponse(r))throw Error('shell');
  const t=await r.clone().text();
- if(!t.includes('<meta name="omar-lab-version" content="202612300002"'))throw Error('stale shell');
+ if(!t.includes('<meta name="omar-lab-version" content="202612310001"'))throw Error('stale shell');
  await c.put(SHELL,r.clone());await c.put(BASE.href,r);
  await Promise.allSettled(FILES.map(async f=>{const u=new URL(f,BASE).href;const x=await fetch(u,{cache:'reload'});if(x.ok)await c.put(u,x)}));
  await self.skipWaiting()
@@ -22,6 +22,8 @@ self.addEventListener('activate',e=>e.waitUntil((async()=>{
 self.addEventListener('fetch',e=>{
  const r=e.request;if(r.method!=='GET')return;
  const u=new URL(r.url);if(!inLab(u)||u.pathname.endsWith('/version.json')||u.pathname.endsWith('/sw.js'))return;
+ // Management is an online, authenticated portal: do not serve stale assets.
+ if(u.pathname.startsWith(BASE.pathname+'management/'))return;
  // Both navigations and direct index requests are network-first; do not
  // allow an old cached index to mask a new release.
  if(shell(u)){
