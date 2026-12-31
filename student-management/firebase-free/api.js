@@ -28,16 +28,25 @@ function payload(value){const text=JSON.stringify(value);if(new TextEncoder().en
 async function saveState(old,result){const before=core.shards(old),next=core.shards(result.state),writes=[];for(const [id,s] of Object.entries(next)){if(before[id]===s)continue;if(new TextEncoder().encode(s).length>600000)err('بلغ أحد أقسام الأرشيف الحد التجريبي');writes.push(write(PRIVATE,id,{payload:s}))}for(const id of Object.keys(before))if(!(id in next))writes.push(remove(PRIVATE,id));for(const sid of new Set(result.affected))writes.push(write(STUDENT,sid,payload(core.profile(result.state,sid))));writes.push(write(PRIVATE,'revision',{nonce:crypto.randomUUID()},revision?{updateTime:revision.updated}:{exists:false}));try{await commit(writes)}catch(e){snapshot=revision=null;throw e}snapshot=revision=null;return {ok:true,id:result.id}}
 async function identity(){
  if(!auth)err('سجل الدخول');
- const owner=await get('managementControlV1','owner',true);
- if(owner?.uid===auth.uid){role='admin';return {role,login:auth.email||'الإدارة',students:[]}}
+ // The existing password-authenticated administrator is authorized by Rules,
+ // including before an optional managementControlV1/owner or revision document exists.
+ if(auth.email){
+   let permitted=false;
+   try{await get(PRIVATE,'revision');permitted=true}catch(e){if(e.status!==403)throw e}
+   if(permitted){role='admin';return {role,login:auth.email,students:[]}}
+ }
  access=await get(ACCESS,auth.uid,true);
  if(!access?.active||!['student','parent'].includes(access.role)){role='';err('الحساب غير مرتبط؛ راجع الإدارة')}
  role=access.role;const profiles=await Promise.all(access.studentIds.map(id=>get(STUDENT,id)));
  return {role,login:access.login||'',students:profiles.filter(Boolean).map(x=>{const p=JSON.parse(x.payload);return {id:p.student.id,name:p.student.name}})}
 }
-async function labLogin(){if(labAttempt)return;labAttempt=true;let a,s;try{a=JSON.parse(localStorage.getItem('omar_auth')||'null');s=JSON.parse(localStorage.getItem('omar_sess')||'null')}catch{}if(!a?.uid||!a.tok||!s?.code||s.trial||a.uid!==s.uid)return;auth={uid:a.uid,tok:a.tok,rt:a.rt,exp:a.exp};
+async function labLogin(){if(labAttempt)return;labAttempt=true;let a,s;try{a=JSON.parse(localStorage.getItem('omar_auth')||'null');s=JSON.parse(localStorage.getItem('omar_sess')||'null')}catch{}if(!a?.uid||!a.tok||!s?.code||s.trial||a.uid!==s.uid||s.groups?.includes('wb'))return;auth={uid:a.uid,tok:a.tok,rt:a.rt,exp:a.exp};
  try{await identity()}catch{
-  try{const existing=await get(REQUEST,auth.uid,true);if(!existing)await commit([write(REQUEST,auth.uid,{code:normalize(s.code),status:'pending',created:now()},{exists:false})]);throw Error('طلب ربط كود المختبر قيد مراجعة الإدارة. بعد الموافقة أعد فتح الملف.')}catch(e){if(e.message.includes('طلب ربط'))throw e;throw Error('تعذر ربط كود المختبر؛ راجع الإدارة.')}
+  const existing=await get(REQUEST,auth.uid,true);
+  if(existing?.status==='approved')err('الربط موجود، لكن الكود موقوف أو منتهي أو الحساب معطل؛ راجع الإدارة.');
+  if(existing?.status==='rejected'||existing?.status==='revoked')err('طلب ربط كود المختبر مرفوض أو ملغى؛ راجع الإدارة.');
+  if(!existing){try{await commit([write(REQUEST,auth.uid,{code:normalize(s.code),status:'pending',created:now()},{exists:false})])}catch{err('تعذر ربط كود المختبر؛ تأكد من صلاحية الكود وراجع الإدارة.')}}
+  err('طلب ربط كود المختبر قيد مراجعة الإدارة. بعد الموافقة أعد فتح الملف.');
  }}
 async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
 async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>d.studentIds.map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}

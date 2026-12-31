@@ -13,7 +13,7 @@ export function patchWeb(source){
  link.style.cssText='display:block;padding:12px;border-radius:12px;text-align:center;background:#183c56;color:#d7f8ff;font-weight:700;margin:12px;text-decoration:none';
  target.appendChild(link);}}catch(e){}
  annStart();`;
- return source.replace(marker,code).replace(login,login+'<a href="./management/" style="display:block;text-align:center;color:#4cc9f0;margin:10px">بوابة الإدارة وولي الأمر</a>');
+ return source.replace(marker,code).replace(login,login+'<a href="./management/" style="display:block;text-align:center;color:#4cc9f0;margin:10px">بوابة الطالب وولي الأمر</a>');
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [index,out]=process.argv.slice(2),projectId=process.env.MANAGEMENT_FIREBASE_PROJECT,apiKey=process.env.MANAGEMENT_FIREBASE_WEB_KEY;

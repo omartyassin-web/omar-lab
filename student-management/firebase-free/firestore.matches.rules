@@ -1,28 +1,53 @@
-// Integration fragment ONLY: insert inside the existing /databases/{database}/documents match.
-// Existing rules must be audited for recursive/wildcard allow clauses first. Deny is not an override.
-// Bootstrap managementControlV1/owner manually in Firebase Console: {uid: "ADMIN_AUTH_UID"}.
+// Insert inside /databases/{database}/documents, immediately before the original deny-all catch-all.
+// Uses existing isAdmin(), codeDoc(c), okCode(c). It does not widen existing matches.
 function managementOwner() {
   return request.auth != null
     && request.auth.token.firebase.sign_in_provider == 'password'
-    && exists(/databases/$(database)/documents/managementControlV1/owner)
-    && get(/databases/$(database)/documents/managementControlV1/owner).data.uid == request.auth.uid;
+    && (isAdmin() ||
+        (exists(/databases/$(database)/documents/managementControlV1/owner)
+         && get(/databases/$(database)/documents/managementControlV1/owner).data.uid == request.auth.uid));
+}
+function validManagementDevice(c, device) {
+  return c is string && c.matches('^[A-Z0-9]{8,24}$')
+    && exists(/databases/$(database)/documents/codes/$(c))
+    && codeDoc(c).locked == false
+    && device in codeDoc(c).devices
+    && (!('exp' in codeDoc(c)) || codeDoc(c).exp > request.time)
+    && codeDoc(c).get('trial', 0) == 0
+    && codeDoc(c).get('disabled', false) != true;
+}
+function validManagementCode(c) {
+  return signed() && validManagementDevice(c, request.auth.uid);
+}
+function managementMembership() {
+  return get(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid)).data;
 }
 function managementAccess(studentId) {
   return request.auth != null
     && exists(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid))
-    && get(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid)).data.active == true
-    && get(/databases/$(database)/documents/managementAccessV1/$(request.auth.uid)).data.studentIds.hasAny([studentId]);
+    && managementMembership().active == true
+    && managementMembership().studentIds.hasAny([studentId])
+    && (
+      (managementMembership().role == 'parent'
+        && request.auth.token.firebase.sign_in_provider == 'password')
+      ||
+      (managementMembership().role == 'student'
+        && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        && validManagementCode(managementMembership().login))
+    );
 }
-function validManagementCode(code) {
-  return code is string && code.matches('^[A-Z0-9]{8,24}$')
-    && exists(/databases/$(database)/documents/codes/$(code))
-    && get(/databases/$(database)/documents/codes/$(code)).data.devices.hasAny([request.auth.uid])
-    && get(/databases/$(database)/documents/codes/$(code)).data.get('locked', false) != true
-    && get(/databases/$(database)/documents/codes/$(code)).data.get('disabled', false) != true
-    && (!('exp' in get(/databases/$(database)/documents/codes/$(code)).data)
-      || get(/databases/$(database)/documents/codes/$(code)).data.exp > request.time);
+function validManagementMembership(d, device) {
+  return d.keys().hasOnly(['role','login','studentIds','active'])
+    && d.keys().hasAll(['role','login','studentIds','active'])
+    && d.role in ['student','parent']
+    && d.login is string && d.login.size() >= 6 && d.login.size() <= 24
+    && d.studentIds is list && d.studentIds.size() <= 20
+    && d.active is bool
+    && (d.role != 'student' || (d.studentIds.size() == 1
+      && (!d.active || validManagementDevice(d.login, device))));
 }
 match /managementControlV1/{doc} {
+  // Only the Firebase console project owner may bootstrap this optional owner document.
   allow get: if doc == 'owner' && managementOwner();
   allow list, create, update, delete: if false;
 }
@@ -31,7 +56,8 @@ match /managementPrivateV1/{doc} {
 }
 match /managementAccessV1/{device} {
   allow get: if managementOwner() || (request.auth != null && request.auth.uid == device);
-  allow list, create, update, delete: if managementOwner();
+  allow list, delete: if managementOwner();
+  allow create, update: if managementOwner() && validManagementMembership(request.resource.data, device);
 }
 match /managementStudentV1/{student} {
   allow get: if managementOwner() || managementAccess(student);
