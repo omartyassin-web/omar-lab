@@ -5,7 +5,8 @@ const cfg=global.OMAR_MANAGEMENT_FIREBASE;
 if(!cfg?.enabled)return;
 if(!/^[a-z][a-z0-9-]{4,29}$/.test(cfg.projectId)||typeof cfg.apiKey!=='string')throw Error('Invalid Firebase configuration');
 const core=global.OmarManagementCore, root='projects/'+cfg.projectId+'/databases/(default)/documents',base='https://firestore.googleapis.com/v1/'+root,authBase='https://identitytoolkit.googleapis.com/v1/accounts:',key='?key='+encodeURIComponent(cfg.apiKey);
-let auth=null,role='',snapshot=null,revision=null,access=null,labAttempt=false;
+let auth=null,role='',snapshot=null,revision=null,access=null,labAttempt=false,remembered=false,restoreAttempt=false,refreshJob=null,epoch=0;
+const REMEMBER_KEY='omar_management_admin_v1:'+cfg.projectId;
 const err=m=>{throw Error(m)},enc=encodeURIComponent,now=()=>new Date().toISOString(),normalize=v=>String(v??'').trim().toUpperCase().replaceAll('-',''),parentEmail=v=>'parent.'+normalize(v).toLowerCase()+'@omar-lab.invalid';
 function val(v){if(typeof v==='string')return {stringValue:v};if(typeof v==='boolean')return {booleanValue:v};if(typeof v==='number')return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};if(v==null)return {nullValue:null};if(Array.isArray(v))return {arrayValue:{values:v.map(val)}};return {mapValue:{fields:fields(v)}}}
 function fields(o){return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,val(v)]))}
@@ -15,7 +16,47 @@ function fromDoc(d){return d?{id:d.name.split('/').pop(),updated:d.updateTime,..
 async function jsonFetch(url,opts){const r=await fetch(url,opts);let b;try{b=await r.json()}catch{b={}}if(!r.ok){const e=Error(r.status===403?'لا توجد صلاحية للوصول':r.status===429?'تم بلوغ حد الخدمة المجانية؛ حاول لاحقاً':r.status===401?'انتهت جلسة الدخول':'تعذّر إتمام الطلب السحابي');e.status=r.status;e.firebaseStatus=b.error?.status||b.error?.message;throw e}return b}
 async function signIn(email,password){const r=await jsonFetch(authBase+'signInWithPassword'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true})});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
 async function anonymous(){const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
-async function fresh(){if(!auth)err('سجل الدخول');if(auth.exp>Date.now()+60000)return auth.tok;if(!auth.rt)err('انتهت الجلسة');const r=await jsonFetch('https://securetoken.googleapis.com/v1/token'+key,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+enc(auth.rt)});if(r.user_id!==auth.uid)err('الجلسة غير مطابقة');auth={...auth,tok:r.id_token,rt:r.refresh_token,exp:Date.now()+Number(r.expires_in)*1000};return auth.tok}
+function validSaved(x){return !!(x&&typeof x.uid==='string'&&x.uid.length>0&&x.uid.length<200&&typeof x.email==='string'&&x.email.includes('@')&&x.email.length<320&&typeof x.rt==='string'&&x.rt.length>0&&x.rt.length<=16384)}
+async function savedSession(action,value){
+ if(cfg.entry==='parent'||cfg.entry==='student')return {ok:false};
+ if(cfg.entry==='admin'&&typeof window!=='undefined'&&window.parent!==window){
+  return new Promise(resolve=>{
+   const c=new MessageChannel();let done=false;const finish=x=>{if(done)return;done=true;clearTimeout(timer);c.port1.close();resolve(x||{ok:false})};
+   const timer=setTimeout(()=>finish({ok:false}),4000);
+   c.port1.onmessage=e=>finish(e.data);
+   try{window.parent.postMessage({type:'omar-management-remember',nonce:cfg.nonce,action,...(action==='write'?{value}: {})},'*',[c.port2])}catch(_){finish({ok:false})}
+  });
+ }
+ try{
+  if(action==='read'){const x=JSON.parse(localStorage.getItem(REMEMBER_KEY)||'null');return {ok:true,value:validSaved(x)?x:null}}
+  if(action==='write'&&validSaved(value)){localStorage.setItem(REMEMBER_KEY,JSON.stringify(value));return {ok:true}}
+  if(action==='clear'){localStorage.removeItem(REMEMBER_KEY);return {ok:true}}
+ }catch(_){}return {ok:false};
+}
+async function rememberAuth(){if(!auth?.email||role!=='admin'||!validSaved(auth))return false;
+ const r=await savedSession('write',{uid:auth.uid,email:auth.email,rt:auth.rt});return !!r.ok}
+function clearAuth(){epoch++;auth=null;role='';snapshot=revision=access=null;refreshJob=null;remembered=false;}
+async function fresh(){
+ if(!auth)err('سجل الدخول');if(auth.exp>Date.now()+60000)return auth.tok;if(!auth.rt)err('انتهت الجلسة');
+ if(refreshJob)return refreshJob;const original=auth,version=epoch;
+ const job=(async()=>{try{
+  const r=await jsonFetch('https://securetoken.googleapis.com/v1/token'+key,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+enc(original.rt)});
+  if(epoch!==version||!auth||r.user_id!==original.uid)err('الجلسة غير مطابقة');
+  auth={...original,tok:r.id_token,rt:r.refresh_token||original.rt,exp:Date.now()+Number(r.expires_in)*1000};
+  if(remembered&&role==='admin')await rememberAuth();return auth.tok;
+ }catch(e){if(epoch===version&&[400,401,403].includes(e.status)){if(remembered)await savedSession('clear');clearAuth();}throw e}})();
+ refreshJob=job;try{return await job}finally{if(refreshJob===job)refreshJob=null}
+}
+async function restoreRemembered(){
+ if(restoreAttempt||cfg.entry==='student'||cfg.entry==='parent')return false;restoreAttempt=true;
+ const s=await savedSession('read');if(!s.ok||!validSaved(s.value))return false;
+ auth={...s.value,tok:'',exp:0};remembered=true;
+ try{const who=await identity();if(who.role!=='admin'){await savedSession('clear');clearAuth();return false}
+  remembered=await rememberAuth();return true;
+ }catch(e){if([400,401,403].includes(e.status)||/الحساب غير مرتبط/.test(e.message)){await savedSession('clear');clearAuth();return false}
+  clearAuth();throw Error('تعذّر استعادة الدخول المحفوظ؛ تحقق من الاتصال وأعد فتح البوابة.');}
+}
+
 async function rest(url,method='GET',body){return jsonFetch(url,{method,headers:{Authorization:'Bearer '+await fresh(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})})}
 async function get(col,id,hide403=false){try{return fromDoc(await rest(base+'/'+col+'/'+enc(id)))}catch(e){if(e.status===404||(hide403&&e.status===403))return null;throw e}}
 async function list(col){let pageToken='',out=[];do{const r=await rest(base+'/'+col+'?pageSize=300'+(pageToken?'&pageToken='+enc(pageToken):''));out.push(...(r.documents||[]).map(fromDoc));pageToken=r.nextPageToken||'';if(out.length>5000)err('البيانات كبيرة؛ يلزم توسيع طبقة الأرشفة')}while(pageToken);return out}
@@ -84,13 +125,16 @@ global.omarCloudApi=async function(route,b){
   const isEmail=b.login.includes('@');
   if(cfg.entry==='admin'&&!isEmail)err('أدخل البريد الإداري');
   if(cfg.entry==='parent'&&isEmail)err('أدخل كود ولي الأمر');
-  const login=isEmail?b.login.trim():parentEmail(b.login);auth={...await signIn(login,b.password),email:login};snapshot=revision=access=null;
-  try{const who=await identity();if(cfg.entry&&who.role!==cfg.entry)err('الحساب لا يملك صلاحية هذا المدخل');return who}catch(e){auth=null;access=null;role='';snapshot=revision=null;throw e}
+  const login=isEmail?b.login.trim():parentEmail(b.login);clearAuth();auth={...await signIn(login,b.password),email:login};restoreAttempt=true;
+  try{const who=await identity();if(cfg.entry&&who.role!==cfg.entry)err('الحساب لا يملك صلاحية هذا المدخل');
+   if(who.role==='admin'){if(b.remember===true||b.remember==='on')remembered=await rememberAuth();else await savedSession('clear')}
+   return {...who,remembered};
+  }catch(e){clearAuth();throw e}
  }
  if(p==='retry-student'&&cfg.entry==='student'){auth=null;access=null;role='';labAttempt=false;await labLogin();return identity()}
 
- if(p==='logout'){auth=null;access=null;role='';snapshot=revision=null;labAttempt=true;return {ok:true}}
- if(p==='me'){if(!auth)await labLogin();return identity()}
+ if(p==='logout'){const clear=role==='admin'||remembered||cfg.entry==='admin';const result=clear?await savedSession('clear'):{ok:true};clearAuth();labAttempt=true;restoreAttempt=true;return {ok:true,cleared:result.ok}}
+ if(p==='me'){if(!auth){if(!await restoreRemembered())await labLogin()}return {...await identity(),remembered}}
  if(p==='apply'){if(cfg.pilot)err('التسجيل العام مغلق أثناء الاختبار');if(!auth)auth=await anonymous();const n=String(b.name||'').trim(),c=String(b.contact||'').trim();if(!n||n.length>200||!c||c.length>160)err('بيانات غير صالحة');await commit([write(APPLICATION,auth.uid,{name:n,contact:c,status:'pending',created:now()},{exists:false})]);return {ok:true}}
  if(!auth)err('سجل الدخول');
  if(role!=='admin'){access=await get(ACCESS,auth.uid);if(!access?.active)err('انتهت صلاحية الحساب');if(p==='student'&&b===undefined)return getProfile(q.id);err('غير مصرح')}

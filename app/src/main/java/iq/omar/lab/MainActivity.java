@@ -31,6 +31,12 @@ public class MainActivity extends Activity {
     private long bundled, active, lastCheck;
     private boolean busy, applying, foreground, destroyed, localPage;
     private String message = "";
+    // On-device only: no fallback to a remote recognizer or stored audio.
+    private static final int LOCAL_VOICE_PERMISSION = 7312;
+    private android.speech.SpeechRecognizer localRecognizer;
+    private String localVoiceId, localVoiceLang;
+    private boolean waitingVoicePermission;
+
 
     private File currentFile() { return new File(getFilesDir(), "index.html"); }
     private File pendingFile() { return new File(getFilesDir(), "index.pending"); }
@@ -214,7 +220,98 @@ public class MainActivity extends Activity {
             handler.postDelayed(this, 6500);
         }
     };
+    private void reportVoice(String id, String text, String error) {
+        if (web != null && insideLab())
+            web.evaluateJavascript("window.__omarNativeVoiceResult&&window.__omarNativeVoiceResult(" +
+                JSONObject.quote(id) + "," + JSONObject.quote(text) + "," + JSONObject.quote(error) + ")", null);
+    }
+    private void finishVoice(String text, String error) {
+        String id = localVoiceId;
+        localVoiceId = null; localVoiceLang = null; waitingVoicePermission = false;
+        if (localRecognizer != null) {
+            try { localRecognizer.cancel(); localRecognizer.destroy(); } catch (RuntimeException ignored) {}
+            localRecognizer = null;
+        }
+        if (id != null) reportVoice(id, text, error);
+    }
+    private void verifyVoice(String id, Runnable next) {
+        if (destroyed || !insideLab() || !id.equals(localVoiceId)) { finishVoice("", "تم إلغاء الاستماع."); return; }
+        web.evaluateJavascript("Boolean(window.__omarAllowNativeVoice&&window.__omarAllowNativeVoice(" +
+            JSONObject.quote(id) + "))", r -> {
+            if (id.equals(localVoiceId) && "true".equals(r)) next.run();
+            else if (id.equals(localVoiceId)) finishVoice("", "تم إلغاء الاستماع.");
+        });
+    }
+    private void requestLocalVoice(String id, String lang) {
+        if (destroyed || !foreground || !insideLab() || localVoiceId != null ||
+            id == null || !id.matches("[a-f0-9-]{8,100}") ||
+            !("ar-IQ".equals(lang) || "ar-SA".equals(lang) || "ar".equals(lang))) return;
+        localVoiceId = id; localVoiceLang = lang;
+        verifyVoice(id, () -> {
+            if (android.os.Build.VERSION.SDK_INT < 31 ||
+                !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                finishVoice("", "هذا الجهاز لا يدعم التعرّف المحلي. استخدم الكتابة."); return;
+            }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                waitingVoicePermission = true;
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, LOCAL_VOICE_PERMISSION);
+            } else startLocalVoice(id);
+        });
+    }
+    private void startLocalVoice(String id) {
+        if (!id.equals(localVoiceId) || android.os.Build.VERSION.SDK_INT < 31) return;
+        waitingVoicePermission = false;
+        try {
+            localRecognizer = android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+            localRecognizer.setRecognitionListener(new android.speech.RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle b) {}
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rms) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() {}
+                @Override public void onPartialResults(Bundle b) {}
+                @Override public void onEvent(int eventType, Bundle b) {}
+                @Override public void onError(int error) {
+                    if (!id.equals(localVoiceId)) return;
+                    String msg = error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                        ? "اللغة المحلية غير متاحة على الجهاز. جرّب لغة أخرى أو اكتب الأمر."
+                        : "لم يتم التعرّف محلياً. جرّب مرة أخرى أو اكتب الأمر.";
+                    finishVoice("", msg);
+                }
+                @Override public void onResults(Bundle b) {
+                    if (!id.equals(localVoiceId)) return;
+                    java.util.ArrayList<String> list = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    String text = list == null || list.isEmpty() ? "" : list.get(0);
+                    finishVoice(text, text.isEmpty() ? "لم يُلتقط كلام واضح." : "");
+                }
+            });
+            android.content.Intent intent = new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, localVoiceLang);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            localRecognizer.startListening(intent);
+            handler.postDelayed(() -> { if (id.equals(localVoiceId)) finishVoice("", "انتهت مهلة الاستماع."); }, 30000);
+        } catch (RuntimeException e) { finishVoice("", "التعرّف المحلي غير متاح على الجهاز."); }
+    }
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != LOCAL_VOICE_PERMISSION || localVoiceId == null) return;
+        String id = localVoiceId; waitingVoicePermission = false;
+        if (results.length == 0 || results[0] != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            finishVoice("", "لم يتم السماح بالميكروفون."); return;
+        }
+        verifyVoice(id, () -> startLocalVoice(id));
+    }
     public final class UpdateBridge {
+        @JavascriptInterface public void startManagementVoice(String id, String language) {
+            handler.post(() -> requestLocalVoice(id, language));
+        }
+        @JavascriptInterface public void stopManagementVoice(String id) {
+            handler.post(() -> { if (id != null && id.equals(localVoiceId)) finishVoice("", "تم إلغاء الاستماع."); });
+        }
+
         @JavascriptInterface public void openLocation(boolean directions) {
             handler.post(() -> {
                 if (!insideLab()) return;
@@ -260,7 +357,7 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("(function(){if(window.__omarCloseManagement&&window.__omarCloseManagement())return 1;var v=document.getElementById('view');if(v&&v.classList.contains('on')){document.getElementById('back').click();return 1}return 0})()",
             r -> { if (!"1".equals(r)) finish(); });
     }
-    @Override protected void onPause() { foreground = false; web.onPause(); super.onPause(); }
+    @Override protected void onPause() { foreground = false; if (localRecognizer != null) finishVoice("", "تم إيقاف الاستماع عند مغادرة التطبيق."); web.onPause(); super.onPause(); }
     @Override protected void onResume() { super.onResume(); foreground = true; web.onResume(); checkUpdate(false); }
-    @Override protected void onDestroy() { destroyed = true; handler.removeCallbacks(tick); super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed = true; if(localVoiceId != null) finishVoice("", ""); handler.removeCallbacks(tick); super.onDestroy(); }
 }
