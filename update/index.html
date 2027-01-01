@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="omar-lab-version" content="202612312328">
+<meta name="omar-lab-version" content="202701011403">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>المختبر الإلكتروني للأستاذ عمر طاهر القاضي</title>
 <style>
@@ -789,7 +789,7 @@ async function dcr(g,kb){
  var key=await crypto.subtle.importKey('raw',b64u(kb),'AES-GCM',false,['decrypt']);
  var pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12)},key,raw.slice(12));
  return await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).text()}
-function inject(code){var e=document.createElement('script');e.text=code;document.head.appendChild(e)}
+function inject(code){var e=document.createElement('script');e.text=eduPatchBoardSource(code);document.head.appendChild(e)}
 function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function watermark(s){
  var t=esc(s.name+' · '+s.code.replace(/(.{5})/,'$1-'));
@@ -836,7 +836,7 @@ function annOpen(){
 function annLoad(){
  var s=sget(SK);if(!s)return;annUI();annRender();
  auth().then(function(a){return fsReq('GET','ann?pageSize=60',a.tok)}).then(function(r){if(r.status!==200)return null;return r.json()}).then(function(j){
-  if(!j)return;var L=(j.documents||[]).map(annParse);sset(AN,L);
+  if(!j)return;var L=(j.documents||[]).filter(function(d){return (d.name||'').split('/').pop()!=='__edu_group_catalog_v1'}).map(annParse);sset(AN,L);
   var un=annRender()||[];
   if(un.length){var t=$('annt');t.textContent='📢 '+(un[0].title||'إعلان جديد')+(un.length>1?'  (+'+(un.length-1)+')':'');t.style.display='block';setTimeout(function(){t.style.display='none'},9000)}
  }).catch(function(){})}
@@ -846,6 +846,38 @@ function annStart(){
 
 /* ===== السبورة (مدرس) والدروس المباشرة (طالب) ===== */
 var SG={sci_m:'طلاب الخصوصي العلمي',win:'طلاب الدورة الشتوية',sci_f:'طالبات العلمي',voc_f:'طالبات المهني',int_m:'طلاب الدورة المكثفة 2027',int_f:'طالبات الدورة المكثفة 2027',six:'السادس العلمي',voc:'الثالث المهني',mid:'الثالث المتوسط',r4:'الرابع العلمي',r5:'الخامس العلمي'};
+/* OMAR EDU group catalogue — names and stable IDs only; access is still determined by the signed Lab code. */
+var eduGroups=[],eduGroupsAt=0,eduGroupsPending=null;
+function eduDynamicGroup(k){return typeof k==='string'&&/^edu_[A-Za-z0-9_-]{1,90}$/.test(k)}
+function eduKnownGroup(k){return Object.prototype.hasOwnProperty.call(SG,k)||eduDynamicGroup(k)}
+function eduSafeGroupName(n){return String(n||'').replace(/[<>&"']/g,'').trim().slice(0,100)}
+function eduApplyGroupCatalog(raw){
+ var rows;try{rows=JSON.parse(raw)}catch(e){return false}
+ if(!Array.isArray(rows)||rows.length>300)return false;
+ var seen={},next=[];for(var i=0;i<rows.length;i++){
+  var g=rows[i];if(!g||typeof g.k!=='string'||(!Object.prototype.hasOwnProperty.call(SG,g.k)&&!eduDynamicGroup(g.k))||seen[g.k]||typeof g.a!=='boolean')return false;
+  if(!eduDynamicGroup(g.k)&&['six','voc','mid','r4','r5','wb'].indexOf(g.k)!==-1)return false;
+  var n=eduSafeGroupName(g.n);if(!n)return false;seen[g.k]=true;next.push({k:g.k,n:n,a:g.a});
+ }
+ eduGroups=next;next.forEach(function(g){SG[g.k]=g.n});return true;
+}
+function eduRefreshGroupCatalog(force){
+ if(!navigator.onLine||!sget(SK))return Promise.resolve(false);
+ if(eduGroupsPending)return eduGroupsPending;
+ if(!force&&Date.now()-eduGroupsAt<120000)return Promise.resolve(true);
+ eduGroupsPending=auth().then(function(a){return fsReq('GET','ann/__edu_group_catalog_v1',a.tok)}).then(function(r){if(r.status!==200)return false;return r.json().then(function(d){var f=d.fields||{};if(!f.type||f.type.stringValue!=='edu_group_catalog_v1'||!f.catalog)return false;return eduApplyGroupCatalog(f.catalog.stringValue)})}).catch(function(){return false}).finally(function(){eduGroupsAt=Date.now();eduGroupsPending=null});return eduGroupsPending;
+}
+window.__omarBoardGroups=function(original){
+ var map={};(original||[]).forEach(function(g){map[g.k]={k:g.k,n:eduSafeGroupName(g.n)}});
+ eduGroups.forEach(function(g){if(g.a)map[g.k]={k:g.k,n:g.n};else delete map[g.k]});return Object.keys(map).map(function(k){return map[k]});
+};
+window.__omarGroupName=function(k){return eduKnownGroup(k)?eduSafeGroupName(SG[k]):''};
+// The encrypted whiteboard is left intact. Only its already-decrypted group menu is adapted.
+function eduPatchBoardSource(code){
+ if(typeof code!=='string'||code.indexOf('wbtg')<0||!code.includes('GROUPS.map('))return code;
+ return code.split('GROUPS.map(').join('window.__omarBoardGroups(GROUPS).map(').replace('function gname(k){','function gname(k){var __eduName=window.__omarGroupName(k);if(__eduName)return __eduName;');
+}
+
 var LM='omar_mem';
 function fsq(tok,q){return fetch(FS+':runQuery',{method:'POST',headers:{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},body:JSON.stringify({structuredQuery:q})})}
 function lvParse(d){var f=d.fields||{};function g(k){return f[k]&&f[k].stringValue||''}function n(k){return +((f[k]&&f[k].integerValue)||0)}
@@ -864,24 +896,24 @@ function lvCSS(left){
  +'#lvp .em{color:#93a4cc;text-align:center;padding:30px}';
  document.head.appendChild(st)}
 function lvMk(id,html,left,fn){var b=document.createElement('button');b.id=id;b.type='button';b.className='hbtn';b.style.left=left+'px';b.innerHTML=html;b.onclick=fn;document.body.appendChild(b);return b}
-function lvStart(s){
- var gs=(s.groups||[]).filter(function(g){return SG[g]});if(!gs.length||$('lvb'))return;
+function lvStart(s){eduRefreshGroupCatalog(false);
+ var gs=(s.groups||[]).filter(function(g){return eduKnownGroup(g)});if(!gs.length||$('lvb'))return;
  var teacher=!!(s.groups.indexOf('wb')>-1&&s.keys&&s.keys.wb&&window.__WB);
  lvCSS();lvMk('lvb','📡<i id="lvd"></i>',teacher?106:58,lvOpenPanel);
  var p=document.createElement('div');p.id='lvp';document.body.appendChild(p);
  setTimeout(function(){lvLoad(true)},2500);
  if(!window.__lvw){window.__lvw=1;setInterval(function(){lvLoad(true)},10*60*1000)}}
-function wbStart(s){
+function wbStart(s){eduRefreshGroupCatalog(false);
  window.__FB={fs:fsReq,auth:auth,code:s.code};
  if(!(s.groups.indexOf('wb')>-1&&s.keys&&s.keys.wb&&window.__WB)||$('wbb'))return;
- lvCSS();lvMk('wbb','🧑‍🏫',58,function(){window.__WB.open()})}
+ lvCSS();lvMk('wbb','🧑‍🏫',58,function(){var opening=eduRefreshGroupCatalog(true);Promise.race([opening,new Promise(function(r){setTimeout(r,900)})]).then(function(){window.__WB.open()})})}
 function memb(s,a){
- var gs=(s.groups||[]).filter(function(g){return SG[g]}),key=a.uid+':'+gs.join(',');
+ var gs=(s.groups||[]).filter(function(g){return eduKnownGroup(g)}),key=a.uid+':'+gs.join(',');
  if(sget(LM)===key)return Promise.resolve(true);
  return Promise.all(gs.map(function(g){return fsReq('PATCH','members/'+a.uid+'_'+g,a.tok,{fields:{code:{stringValue:s.code},g:{stringValue:g}}}).then(function(r){return r.status===200})})).then(function(r){var ok=r.every(Boolean);if(ok)sset(LM,key);return ok})}
-function lvLoad(quiet){
+function lvLoad(quiet){eduRefreshGroupCatalog(false);
  var s=sget(SK);if(!s||!navigator.onLine)return Promise.resolve();
- var gs=(s.groups||[]).filter(function(g){return SG[g]});
+ var gs=(s.groups||[]).filter(function(g){return eduKnownGroup(g)});
  return auth().then(function(a){return memb(s,a).then(function(){return Promise.all(gs.map(function(g){return fsq(a.tok,{from:[{collectionId:'lessons'}],where:{fieldFilter:{field:{fieldPath:'target'},op:'EQUAL',value:{stringValue:g}}},limit:30}).then(function(r){return r.status===200?r.json():[]})}))})}).then(function(rs){
   var L=[];rs.forEach(function(r){(r||[]).forEach(function(x){if(x.document)L.push(lvParse(x.document))})});
   L.sort(function(a,b){return (b.live-a.live)||(a.updated<b.updated?1:-1)});LV.list=L;
