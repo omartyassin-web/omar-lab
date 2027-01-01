@@ -64,6 +64,23 @@ public class StudentNotificationJob extends JobService {
             return new JSONObject(b.toString("UTF-8"));
         }finally{c.disconnect();}
     }
+    // Derived task alerts use server-verified submission status, never a failed lookup.
+    private boolean taskAlerts(String sid,String token,JSONObject seen,JSONObject next)throws Exception{
+        final long now=System.currentTimeMillis();String mark="task_"+sid;
+        JSONArray old=seen.optJSONArray(mark);Set<String> known=new HashSet<>();if(old!=null)for(int i=0;i<old.length();i++)known.add(old.optString(i));
+        ArrayList<JSONObject> grants=new ArrayList<>();String page="";
+        do {JSONObject response=request(ROOT+"eduTaskGrantsV1/"+sid+"/tasks?pageSize=300"+(page.isEmpty()?"":"&pageToken="+URLEncoder.encode(page,"UTF-8")),token,null);
+            JSONArray docs=response.optJSONArray("documents");if(docs!=null)for(int i=0;i<docs.length();i++){JSONObject doc=docs.getJSONObject(i),f=doc.getJSONObject("fields"),g=new JSONObject(f.getJSONObject("payload").getString("stringValue"));
+                long opens=g.optLong("opens"),closes=g.optLong("closes");if(opens<=now&&closes>=now-30L*86400000&&closes>opens){g.put("id",doc.getString("name").replaceAll("^.*/",""));grants.add(g);}}
+            page=response.optString("nextPageToken","");if(grants.size()>5000)throw new IOException("task limit");
+        }while(!page.isEmpty());
+        grants.sort((a,b)->Long.compare(b.optLong("closes"),a.optLong("closes")));
+        boolean changed=false;JSONArray current=new JSONArray();for(int i=0;i<Math.min(grants.size(),60);i++){JSONObject g=grants.get(i);String id=g.optString("id");if(!validId(id))continue;String type="";
+            try{request(ROOT+"eduTaskSubmissionsV1/"+sid+"/tasks/"+id+"?mask.fieldPaths=created",token,null);type="submitted";}
+            catch(HttpFailure failure){if(failure.status!=404)throw failure;if(now>g.optLong("closes"))type="missed";else if(now>=g.optLong("closes")-86400000)type="due";}
+            if(!type.isEmpty()){String key=id+":"+type;current.put(key);if(old!=null&&!known.contains(key))changed=true;}}
+        next.put(mark,current);return changed;
+    }
     private boolean same(String role,String uid,String secret){return !stopped&&role.equals(prefs(this).getString("role",""))&&uid.equals(prefs(this).getString("uid",""))&&secret.equals(prefs(this).getString("secret",""));}
     private void runCheck()throws Exception{
         android.content.SharedPreferences p=prefs(this);String role=p.getString("role",""),uid=p.getString("uid",""),secret=p.getString("secret","");
@@ -83,6 +100,7 @@ public class StudentNotificationJob extends JobService {
                     JSONArray notifications=body.optJSONArray("notifications");String latest="";
                     if(notifications!=null)for(int k=0;k<notifications.length();k++){String ts=notifications.getJSONObject(k).optString("created","");if(ts.compareTo(latest)>0)latest=ts;}
                     if(seen.has(sid)&&latest.compareTo(seen.optString(sid,""))>0)changed=true;next.put(sid,latest);
+                    try{if(taskAlerts(sid,token,seen,next))changed=true;}catch(Exception e){if(seen.has("task_"+sid))next.put("task_"+sid,seen.get("task_"+sid));}
                     // Optional message collection; old rules deny it safely until upgraded.
                     try{JSONArray messages=request(ROOT+"eduChatV1/"+uid+"/students/"+sid+"/messages?pageSize=1&orderBy=created%20desc",token,null).optJSONArray("documents");
                         String mark="";boolean inbound=false;if(messages!=null&&messages.length()>0){JSONObject f=messages.getJSONObject(0).getJSONObject("fields");mark=f.getJSONObject("created").getString("timestampValue");inbound="admin".equals(f.getJSONObject("sender").getString("stringValue"));}
